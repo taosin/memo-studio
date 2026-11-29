@@ -1,10 +1,11 @@
 package handlers
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"log"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -15,26 +16,12 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-type CreateNoteRequest struct {
-	Title       interface{} `json:"title"`
-	Content     interface{} `json:"content"`
-	Tags        []string    `json:"tags"`
-	NotebookIDs []int       `json:"notebook_ids"`
-}
-
-type UpdateNoteRequest struct {
-	Title       interface{} `json:"title"`
-	Content     interface{} `json:"content"`
-	Tags        []string    `json:"tags"`
-	NotebookIDs []int       `json:"notebook_ids"`
-}
-
 // normalizeString 将 interface{} 转换为字符串，处理各种类型
 func normalizeString(v interface{}) string {
 	if v == nil {
 		return ""
 	}
-	
+
 	switch val := v.(type) {
 	case string:
 		// 检查是否是错误的 "[object Object]" 字符串（完全匹配）
@@ -134,7 +121,12 @@ func mustUserID(c *gin.Context) (int, bool) {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "未认证"})
 		return 0, false
 	}
-	return uidAny.(int), true
+	uid, ok := uidAny.(int)
+	if !ok || uid <= 0 {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "未认证"})
+		return 0, false
+	}
+	return uid, true
 }
 
 func ensureNoteOwned(c *gin.Context, noteID int, userID int) bool {
@@ -148,8 +140,7 @@ func ensureNoteOwned(c *gin.Context, noteID int, userID int) bool {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "查询失败: " + err.Error()})
 		return false
 	}
-	// 兼容旧数据：user_id 为空时允许（但 v6 会迁移为主用户）
-	if owner.Valid && int(owner.Int64) != userID {
+	if !owner.Valid || int(owner.Int64) != userID {
 		c.JSON(http.StatusNotFound, gin.H{"error": "笔记不存在"})
 		return false
 	}
@@ -204,147 +195,48 @@ func GetNote(c *gin.Context) {
 	c.JSON(http.StatusOK, note)
 }
 
-// CreateNote 创建笔记
-func CreateNote(c *gin.Context) {
-	var req CreateNoteRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数错误: " + err.Error()})
-		return
+// normalizeLegacyMemoRequest preserves the legacy object-valued text fields while
+// leaving omitted metadata and all other fields for the current memo handlers.
+func normalizeLegacyMemoRequest(c *gin.Context) bool {
+	var req map[string]json.RawMessage
+	if err := c.ShouldBindJSON(&req); err != nil || req == nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数错误"})
+		return false
 	}
-
-	userID, ok := mustUserID(c)
-	if !ok {
-		return
-	}
-
-	// 规范化 title 和 content 为字符串
-	title := normalizeString(req.Title)
-	content := normalizeString(req.Content)
-
-	// 调试日志
-	log.Printf("[CreateNote] 接收 - title: %v (type: %T), content: %v (type: %T)", req.Title, req.Title, req.Content, req.Content)
-	log.Printf("[CreateNote] 规范化后 - title: %q (len: %d), content: %q (len: %d)", title, len(title), content, len(content))
-
-	// 验证必填字段
-	if title == "" && content == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "标题和内容不能同时为空"})
-		return
-	}
-
-	// 创建或获取标签
-	var tagIDs []int
-	for _, tagName := range req.Tags {
-		if tagName == "" {
+	for _, field := range []string{"title", "content"} {
+		raw, exists := req[field]
+		if !exists || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
 			continue
 		}
-		tag, err := models.CreateTagIfNotExists(tagName, userID)
-		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "创建标签失败: " + err.Error()})
-			return
+		var value interface{}
+		if err := json.Unmarshal(raw, &value); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数错误"})
+			return false
 		}
-		tagIDs = append(tagIDs, tag.ID)
+		req[field], _ = json.Marshal(normalizeString(value))
 	}
-
-	// 创建笔记（旧接口：默认 markdown、不置顶、无附件、无 user_id）
-	note, err := models.CreateNote(title, content, tagIDs, false, "markdown", nil, &userID)
+	body, err := json.Marshal(req)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "创建笔记失败: " + err.Error()})
-		return
+		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数错误"})
+		return false
 	}
-
-	// 关联笔记本：仅关联当前用户拥有的笔记本
-	if len(req.NotebookIDs) > 0 {
-		var validIDs []int
-		for _, nid := range req.NotebookIDs {
-			if nid <= 0 {
-				continue
-			}
-			nb, _ := models.GetNotebook(nid, userID)
-			if nb != nil {
-				validIDs = append(validIDs, nid)
-			}
-		}
-		_ = models.SetNoteNotebooks(note.ID, validIDs)
-	}
-
-	c.JSON(http.StatusCreated, note)
+	c.Request.Body = io.NopCloser(bytes.NewReader(body))
+	c.Request.ContentLength = int64(len(body))
+	return true
 }
 
-// UpdateNote 更新笔记
+// CreateNote keeps the old endpoint's text compatibility and shares validation,
+// ownership checks and metadata semantics with the current memo API.
+func CreateNote(c *gin.Context) {
+	if normalizeLegacyMemoRequest(c) {
+		CreateMemo(c)
+	}
+}
+
 func UpdateNote(c *gin.Context) {
-	id, err := strconv.Atoi(c.Param("id"))
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的笔记ID"})
-		return
+	if normalizeLegacyMemoRequest(c) {
+		UpdateMemo(c)
 	}
-
-	userID, ok := mustUserID(c)
-	if !ok {
-		return
-	}
-	if !ensureNoteOwned(c, id, userID) {
-		return
-	}
-
-	var req UpdateNoteRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数错误: " + err.Error()})
-		return
-	}
-
-	// 规范化 title 和 content 为字符串
-	title := normalizeString(req.Title)
-	content := normalizeString(req.Content)
-
-	// 调试日志
-	log.Printf("[UpdateNote] 接收 - title: %v (type: %T), content: %v (type: %T)", req.Title, req.Title, req.Content, req.Content)
-	log.Printf("[UpdateNote] 规范化后 - title: %q (len: %d), content: %q (len: %d)", title, len(title), content, len(content))
-
-	// 验证必填字段
-	if content == "" && title == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "标题和内容不能同时为空"})
-		return
-	}
-
-	// 权限已通过 ensureNoteOwned
-
-	// 创建或获取标签
-	var tagIDs []int
-	for _, tagName := range req.Tags {
-		if tagName == "" {
-			continue
-		}
-		tag, err := models.CreateTagIfNotExists(tagName, userID)
-		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "创建标签失败: " + err.Error()})
-			return
-		}
-		tagIDs = append(tagIDs, tag.ID)
-	}
-
-	// 更新笔记（旧接口：默认 markdown、不置顶、无附件）
-	note, err := models.UpdateNote(id, title, content, tagIDs, false, "markdown", nil)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "更新笔记失败: " + err.Error()})
-		return
-	}
-
-	// 同步笔记本关联：仅关联当前用户拥有的笔记本
-	if req.NotebookIDs != nil {
-		var validIDs []int
-		for _, nid := range req.NotebookIDs {
-			if nid <= 0 {
-				continue
-			}
-			nb, _ := models.GetNotebook(nid, userID)
-			if nb != nil {
-				validIDs = append(validIDs, nid)
-			}
-		}
-		_ = models.SetNoteNotebooks(id, validIDs)
-	}
-
-	c.JSON(http.StatusOK, note)
 }
 
 // DeleteNote 删除笔记
@@ -395,13 +287,17 @@ func DeleteNotes(c *gin.Context) {
 	for _, id := range req.IDs {
 		args = append(args, id)
 	}
-	_, err := database.DB.Exec("DELETE FROM notes WHERE user_id = ? AND id IN ("+placeholders+")", args...)
+	result, err := database.DB.Exec("DELETE FROM notes WHERE user_id = ? AND id IN ("+placeholders+")", args...)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "批量删除笔记失败: " + err.Error()})
 		return
 	}
-
-	c.JSON(http.StatusOK, gin.H{"success": true, "deleted": len(req.IDs), "message": "已删除 " + strconv.Itoa(len(req.IDs)) + " 条笔记"})
+	deleted, err := result.RowsAffected()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "获取删除数量失败: " + err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "deleted": deleted, "message": "已删除 " + strconv.FormatInt(deleted, 10) + " 条笔记"})
 }
 
 // GetTags 获取所有标签
@@ -466,7 +362,7 @@ func CreateTag(c *gin.Context) {
 
 	// 如果传了 color，则更新一次
 	if strings.TrimSpace(req.Color) != "" {
-		updated, err := models.UpdateTag(tag.ID, tag.Name, strings.TrimSpace(req.Color))
+		updated, err := models.UpdateTag(tag.ID, tag.Name, strings.TrimSpace(req.Color), userID)
 		if err == nil {
 			c.JSON(http.StatusCreated, updated)
 			return
@@ -478,95 +374,81 @@ func CreateTag(c *gin.Context) {
 
 // UpdateTag 更新标签
 func UpdateTag(c *gin.Context) {
+	userID, ok := mustUserID(c)
+	if !ok {
+		return
+	}
 	id, err := strconv.Atoi(c.Param("id"))
-	if err != nil {
+	if err != nil || id <= 0 {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的标签ID"})
 		return
 	}
-
 	var req UpdateTagRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数错误: " + err.Error()})
 		return
 	}
-
+	req.Name = strings.TrimSpace(req.Name)
 	if req.Name == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "标签名称不能为空"})
 		return
 	}
-
-	// 检查标签是否存在
-	_, err = models.GetTagByID(id)
+	tag, err := models.UpdateTag(id, req.Name, req.Color, userID)
 	if err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": "标签不存在"})
-		return
-	}
-
-	tag, err := models.UpdateTag(id, req.Name, req.Color)
-	if err != nil {
+		if err == sql.ErrNoRows {
+			c.JSON(http.StatusNotFound, gin.H{"error": "标签不存在"})
+			return
+		}
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "更新标签失败: " + err.Error()})
 		return
 	}
-
 	c.JSON(http.StatusOK, tag)
 }
 
 // DeleteTag 删除标签
 func DeleteTag(c *gin.Context) {
+	userID, ok := mustUserID(c)
+	if !ok {
+		return
+	}
 	id, err := strconv.Atoi(c.Param("id"))
-	if err != nil {
+	if err != nil || id <= 0 {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的标签ID"})
 		return
 	}
-
-	// 检查标签是否存在
-	_, err = models.GetTagByID(id)
-	if err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": "标签不存在"})
-		return
-	}
-
-	err = models.DeleteTag(id)
-	if err != nil {
+	if err := models.DeleteTag(id, userID); err != nil {
+		if err == sql.ErrNoRows {
+			c.JSON(http.StatusNotFound, gin.H{"error": "标签不存在"})
+			return
+		}
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "删除标签失败: " + err.Error()})
 		return
 	}
-
 	c.JSON(http.StatusOK, gin.H{"success": true, "message": "标签已删除"})
 }
 
 // MergeTags 合并标签
 func MergeTags(c *gin.Context) {
+	userID, ok := mustUserID(c)
+	if !ok {
+		return
+	}
 	var req MergeTagsRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数错误: " + err.Error()})
 		return
 	}
-
-	if req.SourceID == req.TargetID {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "不能合并相同的标签"})
+	if req.SourceID <= 0 || req.TargetID <= 0 || req.SourceID == req.TargetID {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "请选择两个不同的有效标签"})
 		return
 	}
-
-	// 检查源标签是否存在
-	_, err := models.GetTagByID(req.SourceID)
-	if err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": "源标签不存在"})
-		return
-	}
-
-	// 检查目标标签是否存在
-	_, err = models.GetTagByID(req.TargetID)
-	if err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": "目标标签不存在"})
-		return
-	}
-
-	err = models.MergeTags(req.SourceID, req.TargetID)
-	if err != nil {
+	if err := models.MergeTags(req.SourceID, req.TargetID, userID); err != nil {
+		if err == sql.ErrNoRows {
+			c.JSON(http.StatusNotFound, gin.H{"error": "标签不存在"})
+			return
+		}
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "合并标签失败: " + err.Error()})
 		return
 	}
-
 	c.JSON(http.StatusOK, gin.H{"success": true, "message": "标签合并成功"})
 }

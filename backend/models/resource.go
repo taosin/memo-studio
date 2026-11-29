@@ -2,8 +2,13 @@ package models
 
 import (
 	"database/sql"
+	"errors"
+	"fmt"
 	"memo-studio/backend/database"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -25,12 +30,8 @@ func normalizeStoragePath(p string) string {
 	return p
 }
 
-func resourceURL(storagePath string) string {
-	sp := normalizeStoragePath(storagePath)
-	if sp == "" {
-		return ""
-	}
-	return "/uploads/" + sp
+func resourceURL(id int) string {
+	return fmt.Sprintf("/api/resources/%d/content", id)
 }
 
 func CreateResource(userID *int, filename, storagePath, mimeType string, size int64, sha256 string) (*Resource, error) {
@@ -71,7 +72,7 @@ func GetResource(id int) (*Resource, error) {
 		r.UserID = &v
 	}
 	r.StoragePath = normalizeStoragePath(r.StoragePath)
-	r.URL = resourceURL(r.StoragePath)
+	r.URL = resourceURL(r.ID)
 	return &r, nil
 }
 
@@ -102,7 +103,7 @@ func GetResourcesByNoteID(noteID int) ([]Resource, error) {
 			r.UserID = &v
 		}
 		r.StoragePath = normalizeStoragePath(r.StoragePath)
-		r.URL = resourceURL(r.StoragePath)
+		r.URL = resourceURL(r.ID)
 		list = append(list, r)
 	}
 	return list, rows.Err()
@@ -159,7 +160,7 @@ func ListResourcesByUserID(userID int, limit, offset int) (*ListResourcesResult,
 			r.UserID = &v
 		}
 		r.StoragePath = normalizeStoragePath(r.StoragePath)
-		r.URL = resourceURL(r.StoragePath)
+		r.URL = resourceURL(r.ID)
 		list = append(list, r)
 	}
 	if list == nil {
@@ -168,19 +169,144 @@ func ListResourcesByUserID(userID int, limit, offset int) (*ListResourcesResult,
 	return &ListResourcesResult{Items: list, Total: total}, rows.Err()
 }
 
-// DeleteResource 删除资源（仅删除数据库记录；物理文件可由定时任务清理）
-func DeleteResource(id int, userID int) error {
-	res, err := database.DB.Exec(
-		`DELETE FROM resources WHERE id = ? AND user_id = ?`,
-		id, userID,
-	)
+func GetResourceByStoragePath(storagePath string, userID int) (*Resource, error) {
+	var id int
+	if err := database.DB.QueryRow(`SELECT id FROM resources WHERE storage_path = ? AND user_id = ?`, storagePath, userID).Scan(&id); err != nil {
+		return nil, err
+	}
+	return GetResource(id)
+}
+
+// ResourceFilePath rejects traversal and symlinks, including links within storage.
+func ResourceFilePath(storageDir, relative string) (string, error) {
+	if relative == "" || filepath.IsAbs(relative) || strings.Contains(relative, "\\") {
+		return "", errors.New("invalid resource path")
+	}
+	clean := filepath.Clean(filepath.FromSlash(relative))
+	if clean == "." || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
+		return "", errors.New("invalid resource path")
+	}
+	base, err := filepath.Abs(storageDir)
+	if err != nil {
+		return "", err
+	}
+	current := base
+	for _, part := range strings.Split(clean, string(filepath.Separator)) {
+		current = filepath.Join(current, part)
+		info, err := os.Lstat(current)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return "", errors.New("invalid resource path")
+		}
+	}
+	return current, nil
+}
+
+var ErrResourceInUse = errors.New("resource is attached to a note")
+var ErrResourceCleanupPending = errors.New("private file cleanup pending")
+
+// Filesystem staging and SQLite transactions must not interleave across deletes.
+var resourceDeletionMu sync.Mutex
+
+// DeleteResource stages files privately so a failed database mutation can restore
+// the original. A cleanup failure is retryable using the same account and ID.
+func DeleteResource(id, userID int, storageDir string) error {
+	resourceDeletionMu.Lock()
+	defer resourceDeletionMu.Unlock()
+	// IDs are AUTOINCREMENT; the owner segment is derived only from authentication.
+	staged, err := ResourceFilePath(storageDir, fmt.Sprintf(".deleted/u%d/r%d", userID, id))
 	if err != nil {
 		return err
 	}
-	n, _ := res.RowsAffected()
-	if n == 0 {
-		return sql.ErrNoRows
+	tx, err := database.DB.Begin()
+	if err != nil {
+		return err
 	}
-	_, _ = database.DB.Exec(`DELETE FROM note_resources WHERE resource_id = ?`, id)
+	defer tx.Rollback()
+	var relative string
+	err = tx.QueryRow(`SELECT storage_path FROM resources WHERE id = ? AND user_id = ?`, id, userID).Scan(&relative)
+	if err == sql.ErrNoRows {
+		tx.Rollback()
+		info, statErr := os.Lstat(staged)
+		if os.IsNotExist(statErr) {
+			return sql.ErrNoRows
+		}
+		if statErr != nil {
+			return statErr
+		}
+		if !info.Mode().IsRegular() {
+			return ErrResourceCleanupPending
+		}
+		if err := os.Remove(staged); err != nil {
+			return ErrResourceCleanupPending
+		}
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var references int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM note_resources WHERE resource_id = ?`, id).Scan(&references); err != nil {
+		return err
+	}
+	if references > 0 {
+		return ErrResourceInUse
+	}
+	original, err := ResourceFilePath(storageDir, relative)
+	if err != nil {
+		return err
+	}
+	info, err := os.Lstat(original)
+	stagedFile := false
+	if err == nil {
+		if !info.Mode().IsRegular() {
+			return errors.New("invalid resource file")
+		}
+		if err := os.MkdirAll(filepath.Dir(staged), 0700); err != nil {
+			return err
+		}
+		if _, err := os.Lstat(staged); !os.IsNotExist(err) {
+			return ErrResourceCleanupPending
+		}
+		if err := os.Rename(original, staged); err != nil {
+			return err
+		}
+		stagedFile = true
+	} else if os.IsNotExist(err) {
+		// Recover a prior attempt whose database rollback succeeded but rename did not.
+		if info, err := os.Lstat(staged); err == nil {
+			if !info.Mode().IsRegular() {
+				return ErrResourceCleanupPending
+			}
+			stagedFile = true
+		} else if !os.IsNotExist(err) {
+			return err
+		}
+	} else {
+		return err
+	}
+	rollbackFile := func() {
+		if stagedFile {
+			_ = os.Rename(staged, original)
+		}
+	}
+	if _, err := tx.Exec(`DELETE FROM resources WHERE id = ? AND user_id = ?`, id, userID); err != nil {
+		rollbackFile()
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		rollbackFile()
+		return err
+	}
+	if stagedFile {
+		if err := os.Remove(staged); err != nil {
+			return ErrResourceCleanupPending
+		}
+	}
 	return nil
 }

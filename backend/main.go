@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"embed"
 	"io/fs"
@@ -26,14 +27,25 @@ import (
 var publicFiles embed.FS
 
 func main() {
+	if err := database.Init(); err != nil {
+		log.Fatal("数据库初始化失败:", err)
+	}
+	r := newRouter()
+	serve(r)
+}
+
+func newRouter() *gin.Engine {
+	staticFS, err := fs.Sub(publicFiles, "public")
+	if err != nil {
+		log.Fatal("静态文件目录初始化失败:", err)
+	}
+	return newRouterWithStaticFS(staticFS)
+}
+
+func newRouterWithStaticFS(staticFS fs.FS) *gin.Engine {
 	// 生产默认使用 release（也可通过 GIN_MODE 覆盖）
 	if strings.TrimSpace(os.Getenv("GIN_MODE")) == "" && strings.TrimSpace(os.Getenv("MEMO_ENV")) == "production" {
 		gin.SetMode(gin.ReleaseMode)
-	}
-
-	// 初始化数据库
-	if err := database.Init(); err != nil {
-		log.Fatal("数据库初始化失败:", err)
 	}
 
 	// 创建 Gin 路由（生产环境禁用控制台颜色与调试）
@@ -81,13 +93,9 @@ func main() {
 		c.JSON(200, gin.H{"status": "ok", "service": "memo-studio-backend"})
 	})
 
-	// 附件静态服务（/uploads -> 本地存储目录）
-	// 默认 ./storage，可通过 MEMO_STORAGE_DIR 配置
-	storageDir := os.Getenv("MEMO_STORAGE_DIR")
-	if strings.TrimSpace(storageDir) == "" {
-		storageDir = "./storage"
-	}
-	r.Static("/uploads", storageDir)
+	// Legacy attachment URLs use the same authentication and ownership checks.
+	r.GET("/uploads/*path", middleware.AuthMiddleware(), handlers.GetLegacyResourceContent)
+	r.HEAD("/uploads/*path", middleware.AuthMiddleware(), handlers.GetLegacyResourceContent)
 
 	// 公开路由（仅登录/注册）
 	public := r.Group("/api")
@@ -134,6 +142,8 @@ func main() {
 		// resources（附件上传、资源库列表与删除）
 		api.GET("/resources", handlers.ListResources)
 		api.POST("/resources", handlers.UploadResource)
+		api.GET("/resources/:id/content", handlers.GetResourceContent)
+		api.HEAD("/resources/:id/content", handlers.GetResourceContent)
 		api.DELETE("/resources/:id", handlers.DeleteResourceHandler)
 
 		// notebooks（笔记本分类）
@@ -160,41 +170,52 @@ func main() {
 		}
 	}
 
-	// 静态文件托管（用于部署：Go 服务直接提供前端）
-	staticFS, err := fs.Sub(publicFiles, "public")
-	if err != nil {
-		log.Fatal("静态文件目录初始化失败:", err)
+	// Serve files directly: http.FileServer redirects /index.html to ./, which
+	// loops forever when an SPA fallback rewrites every request to /index.html.
+	serveFile := func(c *gin.Context, name string) bool {
+		info, err := fs.Stat(staticFS, name)
+		if err != nil || info.IsDir() {
+			return false
+		}
+		content, err := fs.ReadFile(staticFS, name)
+		if err != nil {
+			return false
+		}
+		http.ServeContent(c.Writer, c.Request, path.Base(name), info.ModTime(), bytes.NewReader(content))
+		c.Abort()
+		return true
 	}
-	fileServer := http.FileServer(http.FS(staticFS))
 
-	// SPA fallback：非 /api 路径都回退到 index.html
+	// Only document routes fall back to the SPA; missing assets remain 404.
 	r.NoRoute(func(c *gin.Context) {
 		p := c.Request.URL.Path
-		if strings.HasPrefix(p, "/api") || strings.HasPrefix(p, "/health") {
+		if (c.Request.Method != http.MethodGet && c.Request.Method != http.MethodHead) ||
+			p == "/api" || strings.HasPrefix(p, "/api/") || p == "/health" || strings.HasPrefix(p, "/health/") {
 			c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
 			return
 		}
 
-		// 尝试直接命中静态资源
 		clean := strings.TrimPrefix(path.Clean("/"+p), "/")
 		if clean == "" || clean == "." {
 			clean = "index.html"
 		}
-
-		if f, err := staticFS.Open(clean); err == nil {
-			_ = f.Close()
-			c.Request.URL.Path = "/" + clean
-			fileServer.ServeHTTP(c.Writer, c.Request)
-			c.Abort()
+		if serveFile(c, clean) {
 			return
 		}
-
-		// 兜底：返回 index.html（给前端路由）
-		c.Request.URL.Path = "/index.html"
-		fileServer.ServeHTTP(c.Writer, c.Request)
-		c.Abort()
+		if clean == "_app" || strings.HasPrefix(clean, "_app/") || path.Ext(clean) != "" {
+			c.Status(http.StatusNotFound)
+			return
+		}
+		if serveFile(c, path.Join(clean, "index.html")) || serveFile(c, "index.html") {
+			return
+		}
+		c.Status(http.StatusNotFound)
 	})
 
+	return r
+}
+
+func serve(r *gin.Engine) {
 	// 启动服务器（支持优雅关闭）
 	port := strings.TrimSpace(os.Getenv("PORT"))
 	if port == "" {

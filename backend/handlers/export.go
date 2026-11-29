@@ -29,11 +29,7 @@ func ExportNotes(c *gin.Context) {
 	if limit > 2000 {
 		limit = 2000
 	}
-	notes, err := models.ListMemos(models.MemoQuery{
-		Limit:  limit,
-		Offset: 0,
-		UserID: &userID,
-	})
+	notes, err := models.ListNotesForExport(userID, limit)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "导出失败: " + err.Error()})
 		return

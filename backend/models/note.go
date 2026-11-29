@@ -2,7 +2,6 @@ package models
 
 import (
 	"database/sql"
-	"log"
 	"memo-studio/backend/database"
 	"strconv"
 	"strings"
@@ -41,7 +40,7 @@ type TagWithCount struct {
 }
 
 // CreateNote 创建笔记
-func CreateNote(title, content string, tagIDs []int, pinned bool, contentType string, resourceIDs []int, userID *int) (*Note, error) {
+func CreateNote(title, content string, tagIDs []int, pinned bool, contentType string, resourceIDs []int, userID *int, notebookIDs ...[]int) (*Note, error) {
 	if strings.TrimSpace(contentType) == "" {
 		contentType = "markdown"
 	}
@@ -94,6 +93,12 @@ func CreateNote(title, content string, tagIDs []int, pinned bool, contentType st
 		}
 	}
 
+	if len(notebookIDs) > 0 && notebookIDs[0] != nil {
+		if err = setNoteNotebooksTx(tx, int(noteID), notebookIDs[0]); err != nil {
+			return nil, err
+		}
+	}
+
 	if err = tx.Commit(); err != nil {
 		return nil, err
 	}
@@ -102,7 +107,7 @@ func CreateNote(title, content string, tagIDs []int, pinned bool, contentType st
 }
 
 // UpdateNote 更新笔记
-func UpdateNote(id int, title, content string, tagIDs []int, pinned bool, contentType string, resourceIDs []int) (*Note, error) {
+func UpdateNote(id int, title, content string, tagIDs []int, pinned bool, contentType string, resourceIDs []int, notebookIDs ...[]int) (*Note, error) {
 	if strings.TrimSpace(contentType) == "" {
 		contentType = "markdown"
 	}
@@ -153,6 +158,12 @@ func UpdateNote(id int, title, content string, tagIDs []int, pinned bool, conten
 			id, rid,
 		)
 		if err != nil {
+			return nil, err
+		}
+	}
+
+	if len(notebookIDs) > 0 && notebookIDs[0] != nil {
+		if err = setNoteNotebooksTx(tx, id, notebookIDs[0]); err != nil {
 			return nil, err
 		}
 	}
@@ -231,10 +242,6 @@ func GetNote(id int) (*Note, error) {
 	// 清理 content 字段（只清理 [object Object] 字符串）
 	note.Content = cleanContent(note.Content)
 	note.Title = cleanContent(note.Title)
-	
-	// 调试日志
-	log.Printf("[GetNote] 读取 - ID: %d, Title: %q (len: %d), Content: %q (len: %d)", 
-		note.ID, note.Title, len(note.Title), note.Content, len(note.Content))
 
 	// 获取标签
 	tags, err := GetTagsByNoteID(id)
@@ -288,12 +295,6 @@ func GetAllNotes() ([]Note, error) {
 		// 清理 content 和 title 字段（只清理 [object Object] 字符串）
 		note.Content = cleanContent(note.Content)
 		note.Title = cleanContent(note.Title)
-		
-		// 调试日志（只记录前几条）
-		if len(notes) < 3 {
-			log.Printf("[GetAllNotes] 读取 - ID: %d, Title: %q (len: %d), Content: %q (len: %d)", 
-				note.ID, note.Title, len(note.Title), note.Content, len(note.Content))
-		}
 
 		// 获取标签
 		tags, err := GetTagsByNoteID(note.ID)
@@ -605,10 +606,10 @@ func CreateTagIfNotExists(name string, userID int) (*Tag, error) {
 		}
 
 		return &Tag{
-			ID:    int(tagID),
+			ID:     int(tagID),
 			UserID: &userID,
-			Name:  name,
-			Color: getTagColor(name),
+			Name:   name,
+			Color:  getTagColor(name),
 		}, nil
 	} else if err != nil {
 		return nil, err
@@ -618,20 +619,25 @@ func CreateTagIfNotExists(name string, userID int) (*Tag, error) {
 }
 
 // UpdateTag 更新标签
-func UpdateTag(id int, name, color string) (*Tag, error) {
-	_, err := database.DB.Exec(
-		"UPDATE tags SET name = ?, color = ? WHERE id = ?",
-		name, color, id,
+func UpdateTag(id int, name, color string, userID int) (*Tag, error) {
+	result, err := database.DB.Exec(
+		"UPDATE tags SET name = ?, color = ? WHERE id = ? AND user_id = ?",
+		name, color, id, userID,
 	)
 	if err != nil {
 		return nil, err
+	}
+	if affected, err := result.RowsAffected(); err != nil {
+		return nil, err
+	} else if affected == 0 {
+		return nil, sql.ErrNoRows
 	}
 
 	// 获取更新后的标签
 	var tag Tag
 	err = database.DB.QueryRow(
-		"SELECT id, user_id, name, color, created_at FROM tags WHERE id = ?",
-		id,
+		"SELECT id, user_id, name, color, created_at FROM tags WHERE id = ? AND user_id = ?",
+		id, userID,
 	).Scan(&tag.ID, &tag.UserID, &tag.Name, &tag.Color, &tag.CreatedAt)
 
 	if err != nil {
@@ -644,25 +650,40 @@ func UpdateTag(id int, name, color string) (*Tag, error) {
 }
 
 // DeleteTag 删除标签
-func DeleteTag(id int) error {
-	// 先删除所有笔记标签关联
-	_, err := database.DB.Exec("DELETE FROM note_tags WHERE tag_id = ?", id)
-	if err != nil {
-		return err
-	}
-
-	// 删除标签
-	_, err = database.DB.Exec("DELETE FROM tags WHERE id = ?", id)
-	return err
-}
-
-// MergeTags 合并标签
-func MergeTags(sourceID, targetID int) error {
+func DeleteTag(id int, userID int) error {
 	tx, err := database.DB.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	var ownedID int
+	if err := tx.QueryRow("SELECT id FROM tags WHERE id = ? AND user_id = ?", id, userID).Scan(&ownedID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("DELETE FROM note_tags WHERE tag_id = ?", ownedID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("DELETE FROM tags WHERE id = ? AND user_id = ?", ownedID, userID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// MergeTags 合并标签
+func MergeTags(sourceID, targetID, userID int) error {
+	tx, err := database.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	// Validate both ends before changing any note association. Checking inside
+	// this transaction also prevents a rejected merge from removing its source.
+	for _, id := range []int{sourceID, targetID} {
+		var ownedID int
+		if err := tx.QueryRow("SELECT id FROM tags WHERE id = ? AND user_id = ?", id, userID).Scan(&ownedID); err != nil {
+			return err
+		}
+	}
 
 	// 获取所有使用源标签的笔记
 	rows, err := tx.Query("SELECT DISTINCT note_id FROM note_tags WHERE tag_id = ?", sourceID)
@@ -678,6 +699,12 @@ func MergeTags(sourceID, targetID int) error {
 			return err
 		}
 		noteIDs = append(noteIDs, noteID)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
 	}
 
 	// 对于每个笔记，如果已经有目标标签则删除源标签，否则替换
@@ -709,7 +736,7 @@ func MergeTags(sourceID, targetID int) error {
 	}
 
 	// 删除源标签
-	_, err = tx.Exec("DELETE FROM tags WHERE id = ?", sourceID)
+	_, err = tx.Exec("DELETE FROM tags WHERE id = ? AND user_id = ?", sourceID, userID)
 	if err != nil {
 		return err
 	}

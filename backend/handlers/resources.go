@@ -5,7 +5,9 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"errors"
 	"io"
+	"mime"
 	"mime/multipart"
 	"net/http"
 	"os"
@@ -77,21 +79,14 @@ func saveMultipartFile(file multipart.File, dst string) (size int64, sha string,
 	return n, hex.EncodeToString(h.Sum(nil)), nil
 }
 
-func getOptionalUserID(c *gin.Context) *int {
-	v, ok := c.Get("userID")
-	if !ok {
-		return nil
-	}
-	if id, ok := v.(int); ok {
-		return &id
-	}
-	return nil
-}
-
 // UploadResource 上传附件
 // POST /api/resources (multipart/form-data)
 // form field: file
 func UploadResource(c *gin.Context) {
+	owner, ok := mustUserIDForResource(c)
+	if !ok {
+		return
+	}
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxUploadSize)
 
 	fh, err := c.FormFile("file")
@@ -112,11 +107,8 @@ func UploadResource(c *gin.Context) {
 	}
 	defer file.Close()
 
-	userID := getOptionalUserID(c)
-	userSeg := "public"
-	if userID != nil && *userID > 0 {
-		userSeg = "u" + strconv.Itoa(*userID)
-	}
+	userID := &owner
+	userSeg := "u" + strconv.Itoa(owner)
 	now := time.Now()
 	dateSeg := filepath.Join(
 		now.Format("2006"),
@@ -138,16 +130,29 @@ func UploadResource(c *gin.Context) {
 
 	size, sha, err := saveMultipartFile(file, dst)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "保存文件失败: " + err.Error()})
+		_ = os.Remove(dst)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "保存文件失败，请稍后重试"})
 		return
 	}
 
-	mimeType := strings.TrimSpace(fh.Header.Get("Content-Type"))
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		_ = os.Remove(dst)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "无法读取上传内容"})
+		return
+	}
+	sample := make([]byte, 512)
+	n, err := file.Read(sample)
+	if err != nil && err != io.EOF {
+		_ = os.Remove(dst)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "无法读取上传内容"})
+		return
+	}
+	mimeType := http.DetectContentType(sample[:n])
 	res, err := models.CreateResource(userID, fh.Filename, relPath, mimeType, size, sha)
 	if err != nil {
 		// DB 写入失败：尽量清理文件
 		_ = os.Remove(dst)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "写入资源记录失败: " + err.Error()})
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "写入资源记录失败，请稍后重试"})
 		return
 	}
 
@@ -183,15 +188,96 @@ func DeleteResourceHandler(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的资源ID"})
 		return
 	}
-	if err := models.DeleteResource(id, userID); err != nil {
+	if id <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的资源ID"})
+		return
+	}
+	if err := models.DeleteResource(id, userID, storageBaseDir()); err != nil {
 		if err == sql.ErrNoRows {
 			c.JSON(http.StatusNotFound, gin.H{"error": "资源不存在或无权删除"})
 			return
 		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "删除失败: " + err.Error()})
+		if errors.Is(err, models.ErrResourceInUse) {
+			c.JSON(http.StatusConflict, gin.H{"error": "附件仍被笔记引用，请先从笔记中移除附件"})
+			return
+		}
+		if errors.Is(err, models.ErrResourceCleanupPending) {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "私有文件清理未完成，请重试删除", "retryable": true})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "删除失败，文件和记录已保留，请稍后重试"})
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"success": true, "message": "已删除"})
+}
+
+// GetResourceContent returns bytes only to the owning account.
+func GetResourceContent(c *gin.Context) {
+	userID, ok := mustUserIDForResource(c)
+	if !ok {
+		return
+	}
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil || id <= 0 {
+		c.JSON(http.StatusNotFound, gin.H{"error": "附件不存在或无权访问"})
+		return
+	}
+	resource, err := models.GetResource(id)
+	if err != nil || resource.UserID == nil || *resource.UserID != userID {
+		c.JSON(http.StatusNotFound, gin.H{"error": "附件不存在或无权访问"})
+		return
+	}
+	serveResourceContent(c, resource)
+}
+
+// GetLegacyResourceContent protects stored Markdown links using the same policy.
+func GetLegacyResourceContent(c *gin.Context) {
+	userID, ok := mustUserIDForResource(c)
+	if !ok {
+		return
+	}
+	resource, err := models.GetResourceByStoragePath(strings.TrimPrefix(c.Param("path"), "/"), userID)
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "附件不存在或无权访问"})
+		return
+	}
+	serveResourceContent(c, resource)
+}
+
+func serveResourceContent(c *gin.Context, resource *models.Resource) {
+	filePath, err := models.ResourceFilePath(storageBaseDir(), resource.StoragePath)
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "附件不存在或无权访问"})
+		return
+	}
+	file, err := os.Open(filePath)
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "附件不存在或无权访问"})
+		return
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		c.JSON(http.StatusNotFound, gin.H{"error": "附件不存在或无权访问"})
+		return
+	}
+	sample := make([]byte, 512)
+	n, err := file.Read(sample)
+	if err != nil && err != io.EOF {
+		c.JSON(http.StatusNotFound, gin.H{"error": "附件不存在或无权访问"})
+		return
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "附件不存在或无权访问"})
+		return
+	}
+	// Do not trust either the upload's extension or the multipart Content-Type.
+	c.Header("Content-Type", http.DetectContentType(sample[:n]))
+	c.Header("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": resource.Filename}))
+	c.Header("Content-Security-Policy", "sandbox")
+	c.Header("Cache-Control", "private, no-store")
+	c.Header("X-Content-Type-Options", "nosniff")
+	http.ServeContent(c.Writer, c.Request, resource.Filename, info.ModTime(), file)
 }
 
 func sanitizeFilename(s string) string {
@@ -221,4 +307,3 @@ func sanitizeFilename(s string) string {
 	}
 	return out
 }
-

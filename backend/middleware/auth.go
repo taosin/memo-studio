@@ -1,9 +1,9 @@
 package middleware
 
 import (
-	"net/http"
 	"memo-studio/backend/models"
 	"memo-studio/backend/utils"
+	"net/http"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -35,17 +35,16 @@ func AuthMiddleware() gin.HandlerFunc {
 			return
 		}
 
-		// 将用户信息存储到上下文
-		c.Set("userID", claims.UserID)
-		c.Set("username", claims.Username)
-		// 兼容旧 token：如果 claim 未带 is_admin，则从 DB 兜底一次
-		isAdmin := claims.IsAdmin
-		if !isAdmin {
-			if u, err := models.GetUserByID(claims.UserID); err == nil {
-				isAdmin = u.IsAdmin
-			}
+		user, err := models.GetUserByID(claims.UserID)
+		if err != nil || user.TokenVersion != claims.TokenVersion {
+			c.JSON(http.StatusUnauthorized, gin.H{"error": "登录已失效，请重新登录"})
+			c.Abort()
+			return
 		}
-		c.Set("isAdmin", isAdmin)
+		// Roles and identity come from the current account, never stale token claims.
+		c.Set("userID", user.ID)
+		c.Set("username", user.Username)
+		c.Set("isAdmin", user.IsAdmin)
 
 		c.Next()
 	}

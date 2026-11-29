@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"database/sql"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -146,6 +147,14 @@ func AdminUpdateUser(c *gin.Context) {
 	}
 	user, err := models.AdminUpdateUser(id, req.Username, req.Email, req.IsAdmin)
 	if err != nil {
+		if errors.Is(err, models.ErrLastAdministrator) {
+			c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+			return
+		}
+		if errors.Is(err, sql.ErrNoRows) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "用户不存在"})
+			return
+		}
 		if strings.Contains(err.Error(), "UNIQUE") {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "用户名已存在"})
 			return
@@ -164,9 +173,16 @@ func AdminDeleteUser(c *gin.Context) {
 		return
 	}
 	if err := models.AdminDeleteUser(id); err != nil {
+		if errors.Is(err, models.ErrLastAdministrator) {
+			c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+			return
+		}
+		if errors.Is(err, sql.ErrNoRows) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "用户不存在"})
+			return
+		}
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"success": true})
 }
-

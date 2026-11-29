@@ -65,7 +65,9 @@ start.bat
 ### 1) 最小可运行（docker run）
 
 必填环境变量：
-- **`MEMO_JWT_SECRET`**：JWT 密钥（生产必须设置，建议 32+ 字符）
+- **`MEMO_JWT_SECRET`**：JWT 密钥，生产必须设置为至少 32 字节的私有随机值。缺失、过短或使用旧公开默认值时，服务会拒绝启动。
+
+首次部署可用 `openssl rand -hex 32` 生成密钥，保存到部署环境或不提交到 Git 的 `.env` 文件中。后续启动复用同一密钥；更换它会让所有账号重新登录。
 
 推荐环境变量：
 - **`MEMO_ADMIN_PASSWORD`**：用于初始化/重置管理员 `admin` 的密码（不设置则首次启动会随机生成并打印到容器日志）
@@ -82,7 +84,7 @@ docker run -d \
   --name memo-studio \
   -p 9000:9000 \
   -v memo_data:/data \
-  -e MEMO_JWT_SECRET="please-change-me" \
+  -e MEMO_JWT_SECRET="${MEMO_JWT_SECRET:?请先配置随机密钥}" \
   -e MEMO_ADMIN_PASSWORD="your-strong-password" \
   -e MEMO_ENV=production \
   -e GIN_MODE=release \
@@ -95,7 +97,7 @@ docker run -d \
 
 ### 2) docker compose（最推荐）
 
-直接使用仓库根目录的 `docker-compose.yml`：
+先在终端环境或仓库根目录的 `.env` 文件中设置 `MEMO_JWT_SECRET`，再使用 `docker-compose.yml`；Compose 不再提供默认密钥：
 
 ```bash
 docker compose up -d --build
@@ -113,7 +115,9 @@ docker compose up -d --build
 - **`MEMO_DB_PATH`**：SQLite 路径（默认 `./notes.db`；容器建议 `/data/notes.db`）
 - **`MEMO_STORAGE_DIR`**：附件目录（默认 `./storage`；容器建议 `/data/storage`）
 - **`MEMO_CORS_ORIGINS`**：CORS 白名单（逗号分隔；不填默认放开）
-- **`MEMO_JWT_SECRET`**：JWT 密钥（生产必须设置）
+- **`MEMO_JWT_SECRET`**：JWT 密钥（生产必须设置，至少 32 字节）。`MEMO_ENV=production` 或 `GIN_MODE=release` 都会启用该检查。
+
+开发环境未配置密钥时会自动生成进程内随机密钥，重启后需要重新登录。需要在本地保留登录状态时，也应配置固定的私有随机密钥。修改密码或重置密码会立即撤销该账号所有旧会话，其他账号不受影响。
 
 ### 5) 多架构镜像（NAS 兼容）
 
@@ -141,7 +145,7 @@ docker run -d \
   --name memo-studio \
   -p 9000:9000 \
   -v memo_data:/data \
-  -e MEMO_JWT_SECRET="please-change-me" \
+  -e MEMO_JWT_SECRET="${MEMO_JWT_SECRET:?请先配置随机密钥}" \
   -e MEMO_ADMIN_PASSWORD="your-strong-password" \
   ghcr.io/<你的GitHub用户名>/<仓库名>:latest
 ```
@@ -165,7 +169,7 @@ docker run -d \
   --name memo-studio \
   -p 9000:9000 \
   -v memo_data:/data \
-  -e MEMO_JWT_SECRET="please-change-me" \
+  -e MEMO_JWT_SECRET="${MEMO_JWT_SECRET:?请先配置随机密钥}" \
   -e MEMO_ADMIN_PASSWORD="your-strong-password" \
   docker.io/<你的DockerHub用户名>/<仓库名>:latest
 ```

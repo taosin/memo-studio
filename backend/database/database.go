@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"fmt"
 	"log"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -24,15 +25,24 @@ func Init() error {
 	if dbPath == "" {
 		dbPath = "./notes.db"
 	}
-	
+
 	// 确保数据库文件所在目录存在
-if dbDir := filepath.Dir(dbPath); dbDir != "." {
+	if dbDir := filepath.Dir(dbPath); dbDir != "." {
 		if err := os.MkdirAll(dbDir, 0755); err != nil {
 			return fmt.Errorf("无法创建数据库目录 %s: %w", dbDir, err)
 		}
 	}
-	
-	DB, err = sql.Open("sqlite3", dbPath)
+
+	// Connection-local pragmas must be set by the driver for every pooled connection.
+	// Preserve existing SQLite URI options, but never allow an alias to disable FKs.
+	dsnPath, rawQuery, _ := strings.Cut(dbPath, "?")
+	options, err := url.ParseQuery(rawQuery)
+	if err != nil {
+		return fmt.Errorf("数据库连接参数无效: %w", err)
+	}
+	options.Del("_fk")
+	options.Set("_foreign_keys", "on")
+	DB, err = sql.Open("sqlite3", dsnPath+"?"+options.Encode())
 	if err != nil {
 		return err
 	}
@@ -44,9 +54,6 @@ if dbDir := filepath.Dir(dbPath); dbDir != "." {
 
 	// 推荐的 SQLite pragma（不影响兼容性）
 	// 注意：FTS5 需要通过 go build tag sqlite_fts5 启用
-	if _, err := DB.Exec(`PRAGMA foreign_keys = ON;`); err != nil {
-		return err
-	}
 	_, _ = DB.Exec(`PRAGMA journal_mode = WAL;`)
 	_, _ = DB.Exec(`PRAGMA busy_timeout = 5000;`)
 
@@ -163,7 +170,34 @@ func runMigrations() error {
 		ver = 8
 	}
 
+	// v9: password changes and administrative resets revoke all prior sessions.
+	if ver < 9 {
+		if err := ensureUserTokenVersionV9(ctx, conn); err != nil {
+			return err
+		}
+		if _, err := conn.ExecContext(ctx, `PRAGMA user_version = 9;`); err != nil {
+			return err
+		}
+	}
+
 	return nil
+}
+
+func ensureUserTokenVersionV9(ctx context.Context, conn *sql.Conn) error {
+	if ok, err := columnExists(ctx, conn, "users", "token_version"); err != nil {
+		return err
+	} else if !ok {
+		if _, err := conn.ExecContext(ctx, `ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0;`); err != nil {
+			return err
+		}
+	}
+	_, err := conn.ExecContext(ctx, `CREATE TRIGGER IF NOT EXISTS users_password_revoke_sessions
+		AFTER UPDATE OF password ON users
+		WHEN NEW.password != OLD.password
+		BEGIN
+			UPDATE users SET token_version = OLD.token_version + 1 WHERE id = NEW.id;
+		END;`)
+	return err
 }
 
 func ensureNotebooksV8(ctx context.Context, conn *sql.Conn) error {

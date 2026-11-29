@@ -149,6 +149,25 @@ func SetNoteNotebooks(noteID int, notebookIDs []int) error {
 	return tx.Commit()
 }
 
+// Run inside the note transaction so classification and content commit together.
+func setNoteNotebooksTx(tx *sql.Tx, noteID int, ids []int) error {
+	for _, id := range ids {
+		var owned int
+		if err := tx.QueryRow(`SELECT nb.id FROM notebooks nb JOIN notes n ON n.user_id = nb.user_id WHERE n.id = ? AND nb.id = ?`, noteID, id).Scan(&owned); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(`DELETE FROM note_notebooks WHERE note_id = ?`, noteID); err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO note_notebooks (note_id, notebook_id) VALUES (?, ?)`, noteID, id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func ListNotesByNotebookID(notebookID, userID int, limit, offset int) ([]Note, error) {
 	nb, err := GetNotebook(notebookID, userID)
 	if err != nil || nb == nil {
@@ -186,9 +205,11 @@ func ListNotesByNotebookID(notebookID, userID int, limit, offset int) ([]Note, e
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	for i := range notes {
-		tags, _ := GetTagsByNoteID(notes[i].ID)
-		notes[i].Tags = tags
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := hydrateNotes(notes); err != nil {
+		return nil, err
 	}
 	return notes, nil
 }

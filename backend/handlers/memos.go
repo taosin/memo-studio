@@ -20,15 +20,17 @@ type CreateMemoRequest struct {
 	Pinned      bool     `json:"pinned"`
 	ContentType string   `json:"content_type" binding:"omitempty,oneof=markdown"`
 	ResourceIDs []int    `json:"resource_ids" binding:"max=50"`
+	NotebookIDs []int    `json:"notebook_ids" binding:"max=50"`
 }
 
 type UpdateMemoRequest struct {
-	Title       string   `json:"title" binding:"max=200"`
-	Content     string   `json:"content" binding:"max=50000"`
+	Title       *string  `json:"title" binding:"omitempty,max=200"`
+	Content     *string  `json:"content" binding:"omitempty,max=50000"`
 	Tags        []string `json:"tags" binding:"max=50"`
-	Pinned      bool     `json:"pinned"`
-	ContentType string   `json:"content_type" binding:"omitempty,oneof=markdown"`
+	Pinned      *bool    `json:"pinned"`
+	ContentType *string  `json:"content_type"`
 	ResourceIDs []int    `json:"resource_ids" binding:"max=50"`
+	NotebookIDs []int    `json:"notebook_ids" binding:"max=50"`
 }
 
 func parseTimeParam(s string) (*time.Time, error) {
@@ -59,29 +61,69 @@ func getAuthUserID(c *gin.Context) (int, bool) {
 	return id, ok
 }
 
-func ensureMemoOwnerOrPublic(noteID int, userID int) error {
+func ensureMemoOwner(noteID int, userID int) error {
 	var owner sql.NullInt64
 	err := database.DB.QueryRow("SELECT user_id FROM notes WHERE id = ?", noteID).Scan(&owner)
 	if err != nil {
 		return err
 	}
-	// 兼容旧数据（user_id 为空）：允许操作
-	if !owner.Valid {
-		return nil
-	}
-	if int(owner.Int64) != userID {
+	if !owner.Valid || int(owner.Int64) != userID {
 		return sql.ErrNoRows
 	}
 	return nil
 }
 
+// Validate explicitly requested attachments before creating tags or changing a memo.
+func validateMemoResources(c *gin.Context, resourceIDs []int, userID int) bool {
+	for _, id := range resourceIDs {
+		if id <= 0 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "附件不存在或无权限"})
+			return false
+		}
+		var ownedID int
+		err := database.DB.QueryRow("SELECT id FROM resources WHERE id = ? AND user_id = ?", id, userID).Scan(&ownedID)
+		if err == sql.ErrNoRows {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "附件不存在或无权限"})
+			return false
+		}
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "校验附件失败: " + err.Error()})
+			return false
+		}
+	}
+	return true
+}
+
+func validateMemoNotebooks(c *gin.Context, ids []int, userID int) bool {
+	for _, id := range ids {
+		nb, err := models.GetNotebook(id, userID)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "校验笔记本失败"})
+			return false
+		}
+		if nb == nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "笔记本不存在或无权限"})
+			return false
+		}
+	}
+	return true
+}
+
 // ListMemos GET /api/memos
 func ListMemos(c *gin.Context) {
 	limit, offset := models.ParseLimitOffset(c.Query("limit"), c.Query("offset"))
-	tags := models.ParseTagsParam(c.Query("tags"))
-	if len(tags) == 0 {
-		// 兼容：tag=xxx
-		tags = models.ParseTagsParam(c.Query("tag"))
+	var tags []string
+	if c.Query("tag_mode") == "exact" {
+		// UI tag links identify one complete name, including spaces and punctuation.
+		if name := c.Query("tag"); name != "" {
+			tags = []string{name}
+		}
+	} else {
+		tags = models.ParseTagsParam(c.Query("tags"))
+		if len(tags) == 0 {
+			// Keep the legacy comma/space-separated tag filter for existing clients.
+			tags = models.ParseTagsParam(c.Query("tag"))
+		}
 	}
 
 	from, err := parseTimeParam(c.Query("from"))
@@ -127,7 +169,7 @@ func ListMemos(c *gin.Context) {
 		UserID:      &userID,
 	})
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "获取 memos 失败: " + err.Error()})
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "获取笔记失败，请稍后重试"})
 		return
 	}
 	if notes == nil {
@@ -150,8 +192,8 @@ func CreateMemo(c *gin.Context) {
 	}
 
 	req.Title = strings.TrimSpace(req.Title)
-	req.Content = strings.TrimSpace(req.Content)
-	if req.Title == "" && req.Content == "" {
+	// Preserve indentation and trailing newlines in Markdown.
+	if req.Title == "" && strings.TrimSpace(req.Content) == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "标题和内容不能同时为空"})
 		return
 	}
@@ -160,6 +202,9 @@ func CreateMemo(c *gin.Context) {
 	}
 	if req.ContentType != "markdown" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "目前仅支持 content_type=markdown"})
+		return
+	}
+	if !validateMemoResources(c, req.ResourceIDs, userID) || !validateMemoNotebooks(c, req.NotebookIDs, userID) {
 		return
 	}
 
@@ -179,7 +224,7 @@ func CreateMemo(c *gin.Context) {
 	}
 
 	uid := userID
-	note, err := models.CreateNote(req.Title, req.Content, tagIDs, req.Pinned, req.ContentType, req.ResourceIDs, &uid)
+	note, err := models.CreateNote(req.Title, req.Content, tagIDs, req.Pinned, req.ContentType, req.ResourceIDs, &uid, req.NotebookIDs)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "创建 memo 失败: " + err.Error()})
 		return
@@ -199,8 +244,8 @@ func UpdateMemo(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的 memo ID"})
 		return
 	}
-	// 权限校验（user_id 为空的旧数据也允许）
-	if err := ensureMemoOwnerOrPublic(id, userID); err != nil {
+	// 仅当前所有者可以修改。
+	if err := ensureMemoOwner(id, userID); err != nil {
 		if err == sql.ErrNoRows {
 			c.JSON(http.StatusNotFound, gin.H{"error": "memo 不存在"})
 			return
@@ -214,35 +259,65 @@ func UpdateMemo(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数错误: " + err.Error()})
 		return
 	}
-	req.Title = strings.TrimSpace(req.Title)
-	req.Content = strings.TrimSpace(req.Content)
-	if req.Title == "" && req.Content == "" {
+	existing, err := models.GetNote(id)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "获取 memo 失败: " + err.Error()})
+		return
+	}
+	if req.Title != nil {
+		existing.Title = strings.TrimSpace(*req.Title)
+	}
+	if req.Content != nil {
+		existing.Content = *req.Content
+	}
+	if strings.TrimSpace(existing.Title) == "" && strings.TrimSpace(existing.Content) == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "标题和内容不能同时为空"})
 		return
 	}
-	if req.ContentType == "" {
-		req.ContentType = "markdown"
+	if req.Pinned != nil {
+		existing.Pinned = *req.Pinned
 	}
-	if req.ContentType != "markdown" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "目前仅支持 content_type=markdown"})
+	if req.ContentType != nil {
+		existing.ContentType = *req.ContentType
+		if existing.ContentType == "" {
+			existing.ContentType = "markdown"
+		}
+		if existing.ContentType != "markdown" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "目前仅支持 content_type=markdown"})
+			return
+		}
+	}
+	if !validateMemoResources(c, req.ResourceIDs, userID) || !validateMemoNotebooks(c, req.NotebookIDs, userID) {
 		return
 	}
 
 	var tagIDs []int
-	for _, tagName := range req.Tags {
-		tagName = strings.TrimSpace(tagName)
-		if tagName == "" {
-			continue
+	if req.Tags == nil {
+		for _, tag := range existing.Tags {
+			tagIDs = append(tagIDs, tag.ID)
 		}
-		tag, err := models.CreateTagIfNotExists(tagName, userID)
-		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "创建标签失败: " + err.Error()})
-			return
+	} else {
+		for _, tagName := range req.Tags {
+			tagName = strings.TrimSpace(tagName)
+			if tagName == "" {
+				continue
+			}
+			tag, err := models.CreateTagIfNotExists(tagName, userID)
+			if err != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": "创建标签失败: " + err.Error()})
+				return
+			}
+			tagIDs = append(tagIDs, tag.ID)
 		}
-		tagIDs = append(tagIDs, tag.ID)
+	}
+	resourceIDs := req.ResourceIDs
+	if resourceIDs == nil {
+		for _, resource := range existing.Resources {
+			resourceIDs = append(resourceIDs, resource.ID)
+		}
 	}
 
-	note, err := models.UpdateNote(id, req.Title, req.Content, tagIDs, req.Pinned, req.ContentType, req.ResourceIDs)
+	note, err := models.UpdateNote(id, existing.Title, existing.Content, tagIDs, existing.Pinned, existing.ContentType, resourceIDs, req.NotebookIDs)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "更新 memo 失败: " + err.Error()})
 		return
@@ -262,7 +337,7 @@ func DeleteMemo(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "无效的 memo ID"})
 		return
 	}
-	if err := ensureMemoOwnerOrPublic(id, userID); err != nil {
+	if err := ensureMemoOwner(id, userID); err != nil {
 		if err == sql.ErrNoRows {
 			c.JSON(http.StatusNotFound, gin.H{"error": "memo 不存在"})
 			return
@@ -276,4 +351,3 @@ func DeleteMemo(c *gin.Context) {
 	}
 	c.JSON(http.StatusOK, gin.H{"success": true})
 }
-

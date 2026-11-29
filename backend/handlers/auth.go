@@ -1,9 +1,9 @@
 package handlers
 
 import (
-	"net/http"
 	"memo-studio/backend/models"
 	"memo-studio/backend/utils"
+	"net/http"
 
 	"github.com/gin-gonic/gin"
 )
@@ -20,7 +20,7 @@ type RegisterRequest struct {
 }
 
 type AuthResponse struct {
-	Token string      `json:"token"`
+	Token string       `json:"token"`
 	User  *models.User `json:"user"`
 }
 
@@ -40,7 +40,7 @@ func Login(c *gin.Context) {
 	}
 
 	// 生成 token
-	token, err := utils.GenerateToken(user.ID, user.Username, user.IsAdmin)
+	token, err := utils.GenerateTokenWithVersion(user.ID, user.Username, user.IsAdmin, user.TokenVersion)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "生成令牌失败"})
 		return
@@ -80,7 +80,7 @@ func Register(c *gin.Context) {
 	}
 
 	// 生成 token
-	token, err := utils.GenerateToken(user.ID, user.Username, user.IsAdmin)
+	token, err := utils.GenerateTokenWithVersion(user.ID, user.Username, user.IsAdmin, user.TokenVersion)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "生成令牌失败"})
 		return

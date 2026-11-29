@@ -38,7 +38,7 @@ func ListMemos(q MemoQuery) ([]Note, error) {
 	where := " WHERE 1=1 "
 
 	// FTS
-	fts := strings.TrimSpace(q.Q)
+	fts := plainSearchQuery(q.Q)
 	if fts != "" {
 		from = " FROM notes_fts f JOIN notes n ON n.id = f.rowid "
 		where += " AND notes_fts MATCH ? "
@@ -47,8 +47,8 @@ func ListMemos(q MemoQuery) ([]Note, error) {
 
 	// user_id
 	if q.UserID != nil && *q.UserID > 0 {
-		// 兼容旧数据：user_id 为空的历史 notes 也能被看到
-		where += " AND (n.user_id = ? OR n.user_id IS NULL) "
+		// 无归属的历史记录不向任意已登录用户公开。
+		where += " AND n.user_id = ? "
 		args = append(args, *q.UserID)
 	}
 
@@ -131,24 +131,29 @@ func ListMemos(q MemoQuery) ([]Note, error) {
 		note.Content = cleanContent(note.Content)
 		note.Title = cleanContent(note.Title)
 
-		tags, err := GetTagsByNoteID(note.ID)
-		if err != nil {
-			return nil, err
-		}
-		note.Tags = tags
-
-		resources, err := GetResourcesByNoteID(note.ID)
-		if err != nil {
-			return nil, err
-		}
-		note.Resources = resources
-
-		notebookIDs, _ := GetNotebookIDsByNoteID(note.ID)
-		note.NotebookIDs = notebookIDs
-
 		notes = append(notes, note)
 	}
-	return notes, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := hydrateNotes(notes); err != nil {
+		return nil, err
+	}
+	return notes, nil
+}
+
+// The product search box accepts ordinary words, not FTS5 expressions. Quote
+// every whitespace-separated term so punctuation and words such as OR cannot
+// become operators. All entered terms must occur in the result.
+func plainSearchQuery(query string) string {
+	terms := strings.Fields(strings.ReplaceAll(query, "\x00", " "))
+	for i, term := range terms {
+		terms[i] = `"` + strings.ReplaceAll(term, `"`, `""`) + `"`
+	}
+	return strings.Join(terms, " AND ")
 }
 
 func ParseTagsParam(s string) []string {
@@ -213,4 +218,3 @@ func ParseLimitOffset(limitStr, offsetStr string) (limit int, offset int) {
 	}
 	return
 }
-

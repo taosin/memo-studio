@@ -8,7 +8,7 @@ services:
       - "9000:9000"
     environment:
       # 必填：生产请务必设置
-      MEMO_JWT_SECRET: "change-me"
+      MEMO_JWT_SECRET: "${MEMO_JWT_SECRET:?Set MEMO_JWT_SECRET to a private random key of at least 32 bytes}"
       # 推荐：用于初始化/重置管理员密码（不设置则首次启动会随机生成并打印到日志）
       MEMO_ADMIN_PASSWORD: ""
       # 可选：前端域名（逗号分隔），不填默认放开
