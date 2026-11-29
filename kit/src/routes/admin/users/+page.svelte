@@ -101,18 +101,20 @@
   onMount(load);
 </script>
 
-<div class="wrap">
+<svelte:head><title>用户管理 - Memo Studio</title></svelte:head>
+
+<div class="wrap tool-page tool-users">
   <div class="card">
     <div class="row">
-      <div class="title">用户管理</div>
-      <a class="link" href="/profile">返回个人信息</a>
+      <h1 class="title">用户管理</h1>
+      <a class="link" href="/?tool=profile">返回个人信息</a>
     </div>
 
     {#if error}
-      <div class="error">{error}</div>
+      <div class="error" role="alert">{error}</div>
     {/if}
     {#if toast}
-      <div class="toast">{toast}</div>
+      <div class="toast" role="status">{toast}</div>
     {/if}
 
     <div class="section">
@@ -123,6 +125,7 @@
           id={randomId1}
           name={randomId1}
           placeholder="用户名"
+          aria-label="新用户的用户名"
           bind:value={newUsername}
           autocomplete="nope"
           readonly
@@ -134,6 +137,7 @@
           id={randomId2}
           name={randomId2}
           placeholder="密码"
+          aria-label="新用户的密码"
           bind:value={newPassword}
           autocomplete="new-password"
           readonly
@@ -144,6 +148,7 @@
           id={randomId3}
           name={randomId3}
           placeholder="邮箱(可选)"
+          aria-label="新用户的邮箱（可选）"
           bind:value={newEmail}
           autocomplete="nope"
           readonly
@@ -182,6 +187,7 @@
                   class="cell"
                   id={randomId4}
                   name={randomId4}
+                  aria-label="用户名"
                   bind:value={u.username}
                   autocomplete="nope"
                   readonly
@@ -193,6 +199,7 @@
                   class="cell"
                   id={randomId5}
                   name={randomId5}
+                  aria-label="邮箱"
                   bind:value={u.email}
                   autocomplete="nope"
                   readonly
@@ -200,7 +207,7 @@
                 />
               </div>
               <div>
-                <input type="checkbox" bind:checked={u.is_admin} />
+                <label class="chk"><input type="checkbox" bind:checked={u.is_admin} /> 管理员</label>
               </div>
               <div class="ops">
                 <button
@@ -221,155 +228,3 @@
     </div>
   </div>
 </div>
-
-<style>
-  .wrap {
-    display: flex;
-    justify-content: center;
-    padding: 24px 16px;
-  }
-  .card {
-    width: 100%;
-    max-width: 980px;
-    border: 1px solid var(--border);
-    background: var(--panel);
-    border-radius: 14px;
-    padding: 16px;
-  }
-  .row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    margin-bottom: 10px;
-  }
-  .title {
-    font-weight: 800;
-  }
-  .link {
-    text-decoration: underline;
-    color: inherit;
-    font-size: 12px;
-  }
-  .section {
-    border-top: 1px solid var(--border);
-    padding-top: 12px;
-    margin-top: 12px;
-  }
-  .sectionTitle {
-    font-weight: 700;
-    margin-bottom: 10px;
-  }
-  .grid {
-    display: grid;
-    grid-template-columns: 1fr 1fr 1fr auto auto;
-    gap: 10px;
-    align-items: center;
-  }
-  @media (max-width: 900px) {
-    .grid {
-      grid-template-columns: 1fr;
-    }
-  }
-  .input {
-    width: 100%;
-    border-radius: 10px;
-    border: 1px solid var(--border-2);
-    background: rgba(15, 23, 42, 0.06);
-    color: inherit;
-    padding: 10px 12px;
-    box-sizing: border-box;
-    outline: none;
-  }
-  .chk {
-    display: flex;
-    gap: 8px;
-    align-items: center;
-    color: var(--muted);
-    font-size: 12px;
-  }
-  .btn {
-    border-radius: 10px;
-    border: 1px solid rgba(34, 197, 94, 0.55);
-    background: var(--accent-soft);
-    color: inherit;
-    padding: 10px 12px;
-    cursor: pointer;
-    font-weight: 700;
-  }
-  .btn:disabled {
-    opacity: 0.6;
-    cursor: not-allowed;
-  }
-  .table {
-    display: grid;
-    gap: 8px;
-  }
-  .tr {
-    display: grid;
-    grid-template-columns: 70px 1fr 1fr 90px 160px;
-    gap: 10px;
-    align-items: center;
-    border: 1px solid var(--border);
-    border-radius: 12px;
-    padding: 10px 12px;
-    background: var(--panel-2);
-  }
-  .tr.head {
-    background: transparent;
-    border: none;
-    padding: 0 2px;
-    color: var(--muted);
-    font-size: 12px;
-  }
-  .id {
-    color: var(--muted);
-    font-size: 12px;
-  }
-  .cell {
-    width: 100%;
-    border-radius: 10px;
-    border: 1px solid var(--border-2);
-    background: rgba(15, 23, 42, 0.06);
-    color: inherit;
-    padding: 8px 10px;
-    box-sizing: border-box;
-    outline: none;
-  }
-  .ops {
-    display: flex;
-    justify-content: flex-end;
-    gap: 8px;
-  }
-  .mini {
-    border-radius: 10px;
-    border: 1px solid var(--border);
-    background: var(--panel);
-    color: inherit;
-    padding: 6px 10px;
-    cursor: pointer;
-    font-size: 12px;
-  }
-  .mini.danger {
-    border-color: rgba(248, 113, 113, 0.35);
-    background: rgba(248, 113, 113, 0.1);
-  }
-  .muted {
-    color: var(--muted);
-    padding: 10px 0;
-  }
-  .error {
-    border: 1px solid rgba(248, 113, 113, 0.35);
-    background: rgba(248, 113, 113, 0.1);
-    border-radius: 12px;
-    padding: 10px 12px;
-    margin: 8px 0 10px;
-  }
-  .toast {
-    border: 1px solid rgba(34, 197, 94, 0.35);
-    background: var(--accent-soft);
-    border-radius: 12px;
-    padding: 10px 12px;
-    margin: 8px 0 10px;
-  }
-</style>

@@ -1,16 +1,21 @@
-// 极简 Service Worker：缓存静态资源，提升弱网体验
-// - 不缓存 /api 与 /uploads
-// - cache-first for same-origin GET
+import { build, files, version } from '$service-worker';
 
-const CACHE_NAME = 'memo-studio-static-v1';
+const CACHE_PREFIX = 'memo-studio-static-';
+const CACHE_NAME = `${CACHE_PREFIX}${version}`;
+
+function privatePath(pathname) {
+  return ['/api', '/uploads', '/health'].some((path) => pathname === path || pathname.startsWith(`${path}/`));
+}
+
+const assets = new Set([...build, ...files].filter((path) => !privatePath(path)));
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
     (async () => {
       const cache = await caches.open(CACHE_NAME);
-      // 预缓存基础入口（adapter-static 会生成可用的 index.html）
-      await cache.addAll(['/']);
-      self.skipWaiting();
+      // The shell and its exact build dependencies stay in the same cache version.
+      await cache.addAll(['/', ...assets]);
+      await self.skipWaiting();
     })()
   );
 });
@@ -19,8 +24,8 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(
     (async () => {
       const keys = await caches.keys();
-      await Promise.all(keys.map((k) => (k === CACHE_NAME ? Promise.resolve() : caches.delete(k))));
-      self.clients.claim();
+      await Promise.all(keys.filter((key) => key.startsWith(CACHE_PREFIX) && key !== CACHE_NAME).map((key) => caches.delete(key)));
+      await self.clients.claim();
     })()
   );
 });
@@ -31,22 +36,31 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(req.url);
   if (url.origin !== location.origin) return;
-  if (url.pathname.startsWith('/api') || url.pathname.startsWith('/uploads')) return;
+  let pathname;
+  try { pathname = decodeURIComponent(url.pathname); } catch { return; }
+  if (privatePath(pathname)) return;
+  const navigation = req.mode === 'navigate';
+  if (!navigation && !assets.has(url.pathname)) return;
 
   event.respondWith(
     (async () => {
       const cache = await caches.open(CACHE_NAME);
-      const cached = await cache.match(req);
-      if (cached) return cached;
+      // Hashed bundles are immutable; HTML must revalidate so deployments appear.
+      if (!navigation && url.pathname.includes('/_app/immutable/')) {
+        const cached = await cache.match(req);
+        if (cached) return cached;
+      }
       try {
-        const res = await fetch(req);
+        const res = await fetch(req, navigation ? { cache: 'no-cache' } : undefined);
         if (res && res.ok) {
-          cache.put(req, res.clone());
+          try { await cache.put(req, res.clone()); } catch { /* A full cache must not break an online response. */ }
         }
         return res;
       } catch (e) {
-        // 离线兜底：返回缓存的首页
-        const fallback = await cache.match('/');
+        const cached = await cache.match(req);
+        if (cached) return cached;
+        // Never answer script, stylesheet or image requests with an HTML document.
+        const fallback = navigation ? await cache.match('/') : null;
         if (fallback) return fallback;
         throw e;
       }

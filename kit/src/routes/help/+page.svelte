@@ -1,164 +1,78 @@
 <script>
-  const APP_VERSION = "1.0.0";
+  import { onMount } from "svelte";
 
-  const shortcuts = [
-    { keys: "Ctrl / Cmd + Enter", desc: "保存当前笔记" },
-    { keys: "顶栏主题按钮", desc: "切换深色/浅色主题" },
-    { keys: "#标签名", desc: "在笔记内容中使用，可自动关联标签" },
-    { keys: "导出页", desc: "支持 JSON 与 Markdown 格式导出备份" },
-    { keys: "导入页", desc: "粘贴 JSON 数组批量导入笔记" },
-    { keys: "笔记本", desc: "将笔记归类到不同笔记本，便于按主题管理" },
-    { keys: "统计页", desc: "查看笔记、标签、资源、笔记本数量" },
-    { keys: "随机回顾", desc: "在首页或标签下可进行随机回顾" },
-  ];
+  let isAdmin = false;
+
+  onMount(() => {
+    function syncRole() {
+      try {
+        isAdmin = !!localStorage.getItem("token") && JSON.parse(localStorage.getItem("user") || "{}")?.is_admin === true;
+      } catch {
+        isAdmin = false;
+      }
+    }
+    syncRole();
+    window.addEventListener("storage", syncRole);
+    return () => window.removeEventListener("storage", syncRole);
+  });
 </script>
 
 <svelte:head>
   <title>帮助 - Memo Studio</title>
 </svelte:head>
 
-<div class="wrap">
+<div class="wrap tool-page tool-help">
   <div class="card">
     <div class="row">
-      <div class="title">帮助</div>
-      <a class="link" href="/">返回首页</a>
+      <h1 class="title">帮助</h1>
+      <a class="link" href="/">返回笔记</a>
     </div>
-    <p class="hint">常用操作与快捷键说明。</p>
+    <p class="hint">宽屏可以并排查看笔记和工具。手机上点击「收起工具」即可回到刚才的笔记和草稿。</p>
 
-    <section class="section">
-      <h3 class="sectionTitle">快捷键与操作</h3>
-      <table class="table">
-        <thead>
-          <tr>
-            <th>操作</th>
-            <th>说明</th>
-          </tr>
-        </thead>
-        <tbody>
-          {#each shortcuts as s}
-            <tr>
-              <td class="keys">{s.keys}</td>
-              <td class="desc">{s.desc}</td>
-            </tr>
-          {/each}
-        </tbody>
-      </table>
-    </section>
-
-    <section class="section">
-      <h3 class="sectionTitle">功能概览</h3>
+    <section class="section" aria-labelledby="notes-heading">
+      <h2 class="sectionTitle" id="notes-heading"><a href="/">笔记</a></h2>
       <ul class="list">
-        <li><strong>首页</strong>：写笔记、搜索、按标签筛选、随机回顾。</li>
-        <li><strong>笔记本</strong>：创建笔记本，将笔记归类；同一笔记可属于多个笔记本。</li>
-        <li><strong>标签库</strong>：管理标签、合并标签。</li>
-        <li><strong>资源库</strong>：上传附件，在笔记中引用。</li>
-        <li><strong>统计</strong>：查看笔记、标签、资源、笔记本、置顶数量。</li>
-        <li><strong>导出</strong>：JSON 或 Markdown 格式备份。</li>
-        <li><strong>导入</strong>：JSON 数组批量导入笔记。</li>
-        <li><strong>设置</strong>：主题、每页条数、默认视图（本机存储）。</li>
-        <li><strong>个人信息</strong>：修改用户名、邮箱、密码。</li>
+        <li>在「写作」中输入内容，可切到「预览」查看 Markdown 效果，点击「保存笔记」或按 <kbd>Ctrl / Cmd + Enter</kbd> 保存。正文中的 <code>#标签名</code> 会自动关联标签。</li>
+        <li>点击「编辑」或双击笔记，可修改标题、正文、笔记本和附件。勾选「置顶」可让笔记优先显示。</li>
+        <li>搜索框接受普通关键词，多个词用空格分开并同时匹配。展开「标签与记录」后选择标签可缩小范围，「加载更多」可查看较早的记录。</li>
+        <li>「随机回顾」从当前账号的笔记中抽取内容。选中标签后，只从对应的笔记中抽取。</li>
+        <li>按 <kbd>Ctrl / Cmd + K</kbd> 打开「快捷跳转」，搜索并前往其他工具。</li>
       </ul>
     </section>
 
-    <section class="section">
-      <h3 class="sectionTitle">常见问题</h3>
+    <section class="section" aria-labelledby="library-heading">
+      <h2 class="sectionTitle" id="library-heading">资料库</h2>
       <ul class="list">
-        <li><strong>如何备份数据？</strong> 使用「导出」页面，选择 JSON 或 Markdown 格式下载。JSON 含完整数据，Markdown 便于阅读与迁移。</li>
-        <li><strong>如何从别处迁移笔记？</strong> 在「导入」页面粘贴 JSON 数组，格式为 <code>[{"title":"标题","content":"内容","tags":["标签"]}]</code>，点击「开始导入」即可。</li>
-        <li><strong>笔记本和标签有什么区别？</strong> 标签用于分类与筛选（如 #工作 #学习）；笔记本用于按主题归类，一篇笔记可以同时属于多个笔记本。</li>
-        <li><strong>置顶笔记在哪里？</strong> 首页列表会优先显示置顶笔记；统计页可查看置顶数量。在笔记详情中可设置置顶。</li>
-        <li><strong>随机回顾怎么用？</strong> 在首页或标签页可使用随机回顾功能，系统会随机抽取笔记供你复习，支持按标签、按天数筛选。</li>
+        <li>用<a href="/?tool=notebooks">笔记本</a>按主题归类。编辑时可勾选多个笔记本。删除笔记本后，其中的笔记仍保留。</li>
+        <li>在<a href="/?tool=tags">标签库</a>点击「查看笔记」可查看该标签下的内容，也可改名、换色或合并标签。合并后，原标签下的笔记会转到目标标签。</li>
+        <li>在<a href="/?tool=resources">资源库</a>上传附件，然后回到笔记编辑器勾选引用。要删除已被引用的附件，先在对应笔记中取消勾选并保存。</li>
       </ul>
     </section>
 
-    <section class="section">
-      <h3 class="sectionTitle">关于</h3>
-      <p class="muted">
-        Memo Studio 版本：<strong>{APP_VERSION}</strong>。极简记录，专注书写与回顾。
-      </p>
+    <section class="section" aria-labelledby="data-heading">
+      <h2 class="sectionTitle" id="data-heading">数据</h2>
+      <ul class="list">
+        <li>打开<a href="/?tool=stats">统计</a>可查看笔记、标签、资源、笔记本和置顶数量，以及最近 7 天的新建和更新数量。</li>
+        <li>打开<a href="/?tool=import">导入</a>，粘贴本应用导出的 JSON 或笔记数组，单次最多 2000 条。导入会保留标题、正文、标签、置顶和时间，附件与笔记本分类需要另行整理。重复导入会新建笔记。</li>
+        <li>用<a href="/?tool=export">导出</a>下载 JSON 或 Markdown，默认 500 条，单次最多 2000 条。附件文件需要单独备份。</li>
+      </ul>
+      <details class="example">
+        <summary>查看可导入的 JSON 数组示例</summary>
+        <pre><code>{JSON.stringify([{ title: "标题", content: "内容", tags: ["标签"] }], null, 2)}</code></pre>
+      </details>
+    </section>
+
+    <section class="section" aria-labelledby="account-heading">
+      <h2 class="sectionTitle" id="account-heading">账户</h2>
+      <ul class="list">
+        <li>在<a href="/?tool=profile">个人信息</a>中修改用户名、邮箱和密码。改密后，所有已登录设备都需要使用新密码重新登录。</li>
+        <li>在<a href="/?tool=settings">设置</a>中选择主题和资源库每页条数。这些偏好保存在当前浏览器。</li>
+        {#if isAdmin}
+          <li>管理员可在<a href="/?tool=users">用户管理</a>中创建、编辑和删除账号，或调整管理员权限。系统会保留至少一位管理员。</li>
+        {:else}
+          <li><span class="restricted">用户管理仅对管理员开放。</span></li>
+        {/if}
+      </ul>
     </section>
   </div>
 </div>
-
-<style>
-  .wrap {
-    padding: 24px 16px;
-    max-width: 640px;
-    margin: 0 auto;
-  }
-  .card {
-    width: 100%;
-    border: 1px solid var(--border);
-    background: var(--panel);
-    border-radius: 14px;
-    padding: 16px;
-  }
-  .row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    margin-bottom: 12px;
-  }
-  .title {
-    font-weight: 800;
-  }
-  .link {
-    font-size: 12px;
-    text-decoration: underline;
-    color: inherit;
-  }
-  .hint {
-    font-size: 13px;
-    color: var(--muted);
-    margin-bottom: 20px;
-  }
-  .section {
-    margin-bottom: 24px;
-  }
-  .section:last-child {
-    margin-bottom: 0;
-  }
-  .sectionTitle {
-    font-size: 14px;
-    font-weight: 700;
-    margin: 0 0 12px;
-    color: var(--text);
-  }
-  .table {
-    width: 100%;
-    border-collapse: collapse;
-    font-size: 14px;
-  }
-  .table th,
-  .table td {
-    border: 1px solid var(--border);
-    padding: 10px 12px;
-    text-align: left;
-  }
-  .table th {
-    background: var(--panel-2);
-    font-weight: 600;
-  }
-  .keys {
-    font-family: ui-monospace, monospace;
-    white-space: nowrap;
-  }
-  .desc {
-    color: var(--muted);
-  }
-  .list {
-    margin: 0;
-    padding-left: 20px;
-    color: var(--text);
-    line-height: 1.6;
-  }
-  .list li {
-    margin-bottom: 8px;
-  }
-  .muted {
-    font-size: 13px;
-    color: var(--muted);
-    margin: 0;
-  }
-</style>

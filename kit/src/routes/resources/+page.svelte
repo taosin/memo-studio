@@ -1,7 +1,10 @@
 <script>
+  import { getResourcePageSize } from "$lib/preferences.js";
   import { api } from "$lib/api.js";
   import { goto } from "$app/navigation";
-  import { onMount } from "svelte";
+  import { onMount, onDestroy } from "svelte";
+  import FileText from '@lucide/svelte/icons/file-text';
+  import Upload from '@lucide/svelte/icons/upload';
 
   let items = [];
   let total = 0;
@@ -10,41 +13,103 @@
   let toast = "";
   let uploading = false;
   let uploadError = "";
-  const pageSize = 20;
+  let pageSize = 20;
   let page = 0;
+  let retryPage = null;
   let fileInput;
+  let previewURLs = {};
+  let generation = 0;
+  let disposed = false;
+  let busy = false;
+  let downloadID = null;
+  const safeImages = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
+
+  function clearPreviews() {
+    Object.values(previewURLs).forEach((url) => URL.revokeObjectURL(url));
+    previewURLs = {};
+  }
+
+  async function previews(rows, version) {
+    await Promise.all(rows.filter((r) => safeImages.has(r.mime_type)).map(async (r) => {
+      try {
+        const blob = await api.getResourceBlob(r.id);
+        if (version !== generation || !safeImages.has(blob.type)) return;
+        previewURLs = { ...previewURLs, [r.id]: URL.createObjectURL(blob) };
+      } catch { /* Downloads report a visible error on demand. */ }
+    }));
+  }
+
+  async function downloadResource(resource) {
+    if (downloadID !== null) return;
+    downloadID = resource.id;
+    try {
+      const blob = await api.getResourceBlob(resource.id);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = resource.filename || 'attachment';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (e) { error = e?.message || '下载失败'; }
+    finally { downloadID = null; }
+  }
+
+  function changePage(next) {
+    if (loading) return;
+    return load(next);
+  }
+
+  function retryLoad() {
+    if (loading || retryPage === null) return;
+    return load(retryPage);
+  }
 
   function setToast(s) {
     toast = s;
     setTimeout(() => (toast = ""), 1500);
   }
 
-  async function load() {
+  async function load(targetPage = page) {
+    if (disposed) return;
+    const version = ++generation;
     loading = true;
     error = "";
+    retryPage = null;
     try {
-      const res = await api.listResources(pageSize, page * pageSize);
+      const res = await api.listResources(pageSize, targetPage * pageSize);
+      if (version !== generation) return;
+      const nextTotal = res?.total ?? 0;
+      const lastPage = Math.max(0, Math.ceil(nextTotal / pageSize) - 1);
+      if (targetPage > lastPage) { await load(lastPage); return; }
+      page = targetPage;
+      total = nextTotal;
+      clearPreviews();
       items = res?.items ?? [];
-      total = res?.total ?? 0;
+      previews(items, version);
     } catch (e) {
+      if (version !== generation) return;
+      retryPage = targetPage;
       error = e?.message || "加载失败";
       if (String(error).includes("401") || String(error).includes("未登录")) {
         await goto("/login");
       }
     } finally {
-      loading = false;
+      if (version === generation) loading = false;
     }
   }
 
   async function deleteOne(id) {
-    if (!confirm("确定删除该资源吗？")) return;
+    if (busy || !confirm("确定删除该资源吗？正在被笔记引用的资源需要先解除关联。")) return;
+    busy = true;
     try {
       await api.deleteResource(id);
       setToast("已删除");
       await load();
     } catch (e) {
-      setToast(e?.message || "删除失败");
-    }
+      error = e?.message || "删除失败";
+    } finally { busy = false; }
   }
 
   function triggerUpload() {
@@ -53,7 +118,8 @@
 
   async function onFileChange(ev) {
     const file = ev.target.files?.[0];
-    if (!file) return;
+    if (!file || uploading) return;
+    if (file.size > 20 * 1024 * 1024) { uploadError = '文件不能超过 20 MB'; ev.target.value = ''; return; }
     uploading = true;
     uploadError = "";
     try {
@@ -86,17 +152,24 @@
   $: hasPrev = page > 0;
   $: hasNext = page < totalPages - 1;
 
-  onMount(load);
+  onMount(() => { pageSize = getResourcePageSize(); load(); });
+  onDestroy(() => { disposed = true; generation++; clearPreviews(); });
+
+  function refreshResources(event) {
+    if (event.detail?.collection === 'resources' && !uploading && !busy) load();
+  }
 </script>
+
+<svelte:window on:memo-workspace-content-updated={refreshResources} />
 
 <svelte:head>
   <title>资源库 - Memo Studio</title>
 </svelte:head>
 
-<div class="wrap">
+<div class="wrap tool-page tool-resources">
   <div class="card">
     <div class="row">
-      <div class="title">资源库</div>
+      <h1 class="title">资源库</h1>
       <a class="link" href="/">返回首页</a>
     </div>
 
@@ -109,19 +182,25 @@
         style="display: none;"
       />
       <button class="btn" on:click={triggerUpload} disabled={uploading}>
+        <Upload size={16} />
         {uploading ? "上传中…" : "上传文件"}
       </button>
       <span class="muted">共 {total} 个资源</span>
     </div>
 
     {#if uploadError}
-      <div class="error">{uploadError}</div>
+      <div class="error" role="alert">{uploadError}</div>
     {/if}
     {#if error}
-      <div class="error">{error}</div>
+      <div class="error" role="alert">
+        {error}
+        {#if retryPage !== null}
+          <button class="mini" on:click={retryLoad} disabled={loading}>重试加载</button>
+        {/if}
+      </div>
     {/if}
     {#if toast}
-      <div class="toast">{toast}</div>
+      <div class="toast" role="status">{toast}</div>
     {/if}
 
     {#if loading && items.length === 0}
@@ -133,37 +212,22 @@
         {#each items as r (r.id)}
           <div class="item">
             <div class="preview">
-              {#if r.mime_type?.startsWith("image/")}
-                <a
-                  href={r.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  class="thumb"
-                >
-                  <img src={r.url} alt={r.filename} />
-                </a>
+              {#if previewURLs[r.id]}
+                <button class="thumb" on:click={() => downloadResource(r)} aria-label={`下载 ${r.filename}`}>
+                  <img src={previewURLs[r.id]} alt={r.filename} />
+                </button>
               {:else}
-                <div class="thumb placehold">📄</div>
+                <div class="thumb placehold"><FileText size={23} /></div>
               {/if}
             </div>
             <div class="meta">
-              <a
-                href={r.url}
-                target="_blank"
-                rel="noopener noreferrer"
-                class="name">{r.filename}</a
-              >
+              <button class="name mini" on:click={() => downloadResource(r)} disabled={downloadID !== null}>{r.filename}</button>
               <span class="size">{formatSize(r.size)}</span>
               <span class="date">{formatDate(r.created_at)}</span>
             </div>
             <div class="actions">
-              <a
-                href={r.url}
-                target="_blank"
-                rel="noopener noreferrer"
-                class="mini">打开</a
-              >
-              <button class="mini danger" on:click={() => deleteOne(r.id)}
+              <button class="mini" on:click={() => downloadResource(r)} disabled={downloadID !== null}>{downloadID === r.id ? '下载中…' : '下载'}</button>
+              <button class="mini danger" disabled={busy || loading} on:click={() => deleteOne(r.id)}
                 >删除</button
               >
             </div>
@@ -175,16 +239,16 @@
         <div class="pagination">
           <button
             class="mini"
-            disabled={!hasPrev}
-            on:click={() => (page = page - 1) && load()}
+            disabled={!hasPrev || loading}
+            on:click={() => changePage(page - 1)}
           >
             上一页
           </button>
           <span class="pageInfo">第 {page + 1} / {totalPages} 页</span>
           <button
             class="mini"
-            disabled={!hasNext}
-            on:click={() => (page = page + 1) && load()}
+            disabled={!hasNext || loading}
+            on:click={() => changePage(page + 1)}
           >
             下一页
           </button>
@@ -193,165 +257,3 @@
     {/if}
   </div>
 </div>
-
-<style>
-  .wrap {
-    display: flex;
-    justify-content: center;
-    padding: 24px 16px;
-  }
-  .card {
-    width: 100%;
-    max-width: 900px;
-    border: 1px solid var(--border);
-    background: var(--panel);
-    border-radius: 14px;
-    padding: 16px;
-  }
-  .row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    margin-bottom: 12px;
-  }
-  .title {
-    font-weight: 800;
-  }
-  .link {
-    font-size: 12px;
-    text-decoration: underline;
-    color: inherit;
-  }
-  .toolbar {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    margin-bottom: 12px;
-  }
-  .btn {
-    border-radius: 10px;
-    border: 1px solid rgba(34, 197, 94, 0.55);
-    background: var(--accent-soft);
-    color: inherit;
-    padding: 8px 14px;
-    cursor: pointer;
-    font-weight: 600;
-  }
-  .btn:disabled {
-    opacity: 0.6;
-    cursor: not-allowed;
-  }
-  .muted {
-    font-size: 12px;
-    color: var(--muted);
-  }
-  .error {
-    border: 1px solid rgba(248, 113, 113, 0.35);
-    background: rgba(248, 113, 113, 0.1);
-    border-radius: 12px;
-    padding: 10px 12px;
-    margin-bottom: 10px;
-  }
-  .toast {
-    border: 1px solid rgba(34, 197, 94, 0.35);
-    background: var(--accent-soft);
-    border-radius: 12px;
-    padding: 10px 12px;
-    margin-bottom: 10px;
-  }
-  .empty {
-    color: var(--muted);
-    padding: 24px;
-    text-align: center;
-  }
-  .list {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-  }
-  .item {
-    display: grid;
-    grid-template-columns: 72px 1fr auto;
-    gap: 12px;
-    align-items: center;
-    border: 1px solid var(--border);
-    border-radius: 12px;
-    padding: 10px 12px;
-    background: var(--panel-2);
-  }
-  .preview {
-    flex-shrink: 0;
-  }
-  .thumb {
-    display: block;
-    width: 64px;
-    height: 64px;
-    border-radius: 8px;
-    overflow: hidden;
-    background: rgba(15, 23, 42, 0.06);
-  }
-  .thumb img {
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
-  }
-  .thumb.placehold {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    font-size: 24px;
-  }
-  .meta {
-    min-width: 0;
-  }
-  .meta .name {
-    display: block;
-    font-weight: 600;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    color: inherit;
-    text-decoration: none;
-  }
-  .meta .name:hover {
-    text-decoration: underline;
-  }
-  .meta .size,
-  .meta .date {
-    font-size: 12px;
-    color: var(--muted);
-    margin-top: 4px;
-  }
-  .actions {
-    display: flex;
-    gap: 8px;
-  }
-  .mini {
-    border-radius: 8px;
-    border: 1px solid var(--border);
-    background: var(--panel);
-    color: inherit;
-    padding: 6px 10px;
-    cursor: pointer;
-    font-size: 12px;
-    text-decoration: none;
-  }
-  .mini.danger {
-    border-color: rgba(248, 113, 113, 0.35);
-    background: rgba(248, 113, 113, 0.1);
-  }
-  .pagination {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 16px;
-    margin-top: 16px;
-    padding-top: 16px;
-    border-top: 1px solid var(--border);
-  }
-  .pageInfo {
-    font-size: 12px;
-    color: var(--muted);
-  }
-</style>

@@ -2,153 +2,89 @@
   import { api } from "$lib/api.js";
   import { goto } from "$app/navigation";
   import { onMount } from "svelte";
+  import BookOpen from '@lucide/svelte/icons/book-open';
+  import Tags from '@lucide/svelte/icons/tags';
+  import Paperclip from '@lucide/svelte/icons/paperclip';
+  import Notebook from '@lucide/svelte/icons/notebook';
+  import Pin from '@lucide/svelte/icons/pin';
 
   let stats = null;
   let loading = false;
   let error = "";
 
+  let requestVersion = 0;
+
   async function load() {
+    const version = ++requestVersion;
     loading = true;
     error = "";
     try {
-      stats = await api.getStats();
+      const next = await api.getStats();
+      if (version === requestVersion) stats = next;
     } catch (e) {
+      if (version !== requestVersion) return;
       error = e?.message || "加载失败";
       if (String(error).includes("401") || String(error).includes("未登录")) {
         await goto("/login");
       }
     } finally {
-      loading = false;
+      if (version === requestVersion) loading = false;
     }
   }
 
   onMount(load);
 </script>
 
+<svelte:window on:memo-workspace-note-updated={load} on:memo-workspace-content-updated={load} />
+
 <svelte:head>
   <title>统计 - Memo Studio</title>
 </svelte:head>
 
-<div class="wrap">
+<div class="wrap tool-page tool-stats">
   <div class="card">
     <div class="row">
-      <div class="title">数据统计</div>
+      <h1 class="title">数据统计</h1>
       <a class="link" href="/">返回首页</a>
     </div>
     <p class="hint">当前账号下的笔记、标签、资源与笔记本数量概览。</p>
 
     {#if error}
-      <div class="error">{error}</div>
+      <div class="error" role="alert">{error} <button class="mini" on:click={load}>重试</button></div>
     {:else if loading}
-      <div class="muted">加载中…</div>
+      <div class="empty" role="status">正在整理你的记录…</div>
     {:else if stats}
-      <div class="grid">
+      <div class="stats-hero">
+        <div><div class="statLabel">笔记总数</div><div class="statValue">{stats.notes_count ?? 0}</div></div>
+        <BookOpen class="stats-hero-icon" size={48} strokeWidth={1.25} />
+      </div>
+      <div class="statGrid">
         <div class="statCard">
-          <div class="statValue">{stats.notes_count ?? 0}</div>
-          <div class="statLabel">笔记</div>
-        </div>
-        <div class="statCard">
+          <Tags size={18} />
           <div class="statValue">{stats.tags_count ?? 0}</div>
           <div class="statLabel">标签</div>
         </div>
         <div class="statCard">
+          <Paperclip size={18} />
           <div class="statValue">{stats.resources_count ?? 0}</div>
           <div class="statLabel">资源</div>
         </div>
         <div class="statCard">
+          <Notebook size={18} />
           <div class="statValue">{stats.notebooks_count ?? 0}</div>
           <div class="statLabel">笔记本</div>
         </div>
-        <div class="statCard accent">
+        <div class="statCard">
+          <Pin size={18} />
           <div class="statValue">{stats.pinned_count ?? 0}</div>
           <div class="statLabel">置顶笔记</div>
         </div>
-        <div class="statCard">
-          <div class="statValue">{stats.notes_created_7d ?? 0}</div>
-          <div class="statLabel">近 7 天新建</div>
-        </div>
-        <div class="statCard">
-          <div class="statValue">{stats.notes_updated_7d ?? 0}</div>
-          <div class="statLabel">近 7 天更新</div>
-        </div>
       </div>
+      <h2 class="stats-section-title">最近 7 天</h2>
+      <div class="activity"><span>新建笔记</span><strong>{stats.notes_created_7d ?? 0}</strong></div>
+      <div class="activity"><span>更新笔记</span><strong>{stats.notes_updated_7d ?? 0}</strong></div>
     {:else}
       <div class="empty">暂无数据</div>
     {/if}
   </div>
 </div>
-
-<style>
-  .wrap {
-    padding: 24px 16px;
-    max-width: 700px;
-    margin: 0 auto;
-  }
-  .card {
-    width: 100%;
-    border: 1px solid var(--border);
-    background: var(--panel);
-    border-radius: 14px;
-    padding: 16px;
-  }
-  .row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    margin-bottom: 12px;
-  }
-  .title {
-    font-weight: 800;
-  }
-  .link {
-    font-size: 12px;
-    text-decoration: underline;
-    color: inherit;
-  }
-  .hint {
-    font-size: 13px;
-    color: var(--muted);
-    margin-bottom: 20px;
-  }
-  .error {
-    border: 1px solid rgba(248, 113, 113, 0.35);
-    background: rgba(248, 113, 113, 0.1);
-    border-radius: 12px;
-    padding: 12px;
-  }
-  .muted {
-    color: var(--muted);
-  }
-  .empty {
-    color: var(--muted);
-    padding: 24px;
-    text-align: center;
-  }
-  .grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
-    gap: 16px;
-  }
-  .statCard {
-    border: 1px solid var(--border);
-    border-radius: 12px;
-    padding: 20px;
-    background: var(--panel-2);
-    text-align: center;
-  }
-  .statCard.accent {
-    border-color: rgba(34, 197, 94, 0.4);
-    background: var(--accent-soft);
-  }
-  .statValue {
-    font-size: 28px;
-    font-weight: 800;
-    line-height: 1.2;
-    margin-bottom: 6px;
-  }
-  .statLabel {
-    font-size: 13px;
-    color: var(--muted);
-  }
-</style>

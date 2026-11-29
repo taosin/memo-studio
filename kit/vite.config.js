@@ -7,7 +7,7 @@ export default defineConfig({
     port: 9001,
     proxy: {
       '/api': {
-        target: 'http://localhost:9000',
+        target: process.env.MEMO_API_TARGET || 'http://localhost:9000',
         changeOrigin: true
       }
     }

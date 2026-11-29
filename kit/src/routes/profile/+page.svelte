@@ -30,7 +30,7 @@
       email = me?.email || '';
     } catch (e) {
       error = e?.message || '加载失败';
-      if (String(error).includes('401') || String(error).includes('未认证')) {
+      if (e?.status === 401 || String(error).includes('401') || String(error).includes('未认证')) {
         await goto('/login');
       }
     } finally {
@@ -39,6 +39,7 @@
   }
 
   async function saveProfile() {
+    if (loading) return;
     loading = true;
     error = '';
     try {
@@ -55,13 +56,15 @@
   }
 
   async function changePassword() {
+    if (loading) return;
     loading = true;
     error = '';
     try {
       await api.changePassword({ old_password, new_password });
       old_password = '';
       new_password = '';
-      setToast('密码已修改');
+      await api.logout();
+      await goto('/login?password_changed=1', { replaceState: true });
     } catch (e) {
       error = e?.message || '修改失败';
     } finally {
@@ -77,146 +80,53 @@
   onMount(load);
 </script>
 
-<div class="wrap">
+<svelte:head><title>个人信息 - Memo Studio</title></svelte:head>
+
+<div class="wrap tool-page tool-profile">
   <div class="card">
     <div class="row">
-      <div class="title">个人信息</div>
+      <h1 class="title">个人信息</h1>
       <button class="mini" on:click={logout}>登出</button>
     </div>
 
     {#if error}
-      <div class="error">{error}</div>
+      <div class="error" role="alert">{error}</div>
     {/if}
     {#if toast}
-      <div class="toast">{toast}</div>
+      <div class="toast" role="status">{toast}</div>
+    {/if}
+    {#if me?.must_change_password}
+      <div class="toast" role="status">你正在使用初始密码，请在下方设置自己的新密码。</div>
     {/if}
 
     {#if loading && !me}
       <div class="muted">加载中…</div>
     {:else}
-      <div class="section">
+      <form class="section" on:submit|preventDefault={saveProfile}>
         <div class="sectionTitle">基础信息</div>
         <label class="label" for={idUser}>用户名</label>
-        <input id={idUser} class="input" bind:value={username} />
+        <input id={idUser} class="input" bind:value={username} autocomplete="username" required minlength="3" maxlength="50" />
         <label class="label" for={idEmail}>邮箱（可选）</label>
-        <input id={idEmail} class="input" bind:value={email} />
-        <button class="btn" on:click={saveProfile} disabled={loading}>保存</button>
-      </div>
+        <input id={idEmail} class="input" type="email" bind:value={email} autocomplete="email" maxlength="200" />
+        <button class="btn" type="submit" disabled={loading}>保存</button>
+      </form>
 
-      <div class="section">
+      <form class="section" on:submit|preventDefault={changePassword}>
         <div class="sectionTitle">修改密码</div>
+        <div class="muted">修改成功后，所有已登录设备都需要使用新密码重新登录。</div>
         <label class="label" for={idOld}>旧密码</label>
-        <input id={idOld} class="input" type="password" bind:value={old_password} />
+        <input id={idOld} class="input" type="password" bind:value={old_password} autocomplete="current-password" required />
         <label class="label" for={idNew}>新密码</label>
-        <input id={idNew} class="input" type="password" bind:value={new_password} />
-        <button class="btn" on:click={changePassword} disabled={loading}>修改密码</button>
-      </div>
+        <input id={idNew} class="input" type="password" bind:value={new_password} autocomplete="new-password" required minlength="6" maxlength="100" />
+        <button class="btn" type="submit" disabled={loading}>修改密码</button>
+      </form>
 
       {#if me?.is_admin}
         <div class="section">
           <div class="sectionTitle">管理员</div>
-          <a class="link" href="/admin/users">用户管理</a>
+          <a class="link" href="/?tool=users">用户管理</a>
         </div>
       {/if}
     {/if}
   </div>
 </div>
-
-<style>
-  .wrap {
-    display: flex;
-    justify-content: center;
-    padding: 24px 16px;
-  }
-  .card {
-    width: 100%;
-    max-width: 700px;
-    border: 1px solid var(--border);
-    background: var(--panel);
-    border-radius: 14px;
-    padding: 16px;
-  }
-  .row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    margin-bottom: 10px;
-  }
-  .title {
-    font-weight: 800;
-  }
-  .mini {
-    border-radius: 10px;
-    border: 1px solid var(--border);
-    background: var(--panel);
-    color: inherit;
-    padding: 6px 10px;
-    cursor: pointer;
-    font-size: 12px;
-  }
-  .section {
-    border-top: 1px solid var(--border);
-    padding-top: 12px;
-    margin-top: 12px;
-  }
-  .sectionTitle {
-    font-weight: 700;
-    margin-bottom: 10px;
-  }
-  .label {
-    display: block;
-    margin-top: 10px;
-    margin-bottom: 6px;
-    color: var(--muted);
-    font-size: 12px;
-  }
-  .input {
-    width: 100%;
-    border-radius: 10px;
-    border: 1px solid var(--border-2);
-    background: rgba(15, 23, 42, 0.06);
-    color: inherit;
-    padding: 10px 12px;
-    box-sizing: border-box;
-    outline: none;
-  }
-  .btn {
-    margin-top: 12px;
-    border-radius: 10px;
-    border: 1px solid rgba(34, 197, 94, 0.55);
-    background: var(--accent-soft);
-    color: inherit;
-    padding: 10px 12px;
-    cursor: pointer;
-    font-weight: 700;
-  }
-  .btn:disabled {
-    opacity: 0.6;
-    cursor: not-allowed;
-  }
-  .error {
-    border: 1px solid rgba(248, 113, 113, 0.35);
-    background: rgba(248, 113, 113, 0.1);
-    border-radius: 12px;
-    padding: 10px 12px;
-    margin: 8px 0 10px;
-  }
-  .toast {
-    border: 1px solid rgba(34, 197, 94, 0.35);
-    background: var(--accent-soft);
-    border-radius: 12px;
-    padding: 10px 12px;
-    margin: 8px 0 10px;
-  }
-  .muted {
-    color: var(--muted);
-    padding: 10px 0;
-  }
-  .link {
-    display: inline-block;
-    text-decoration: underline;
-    color: inherit;
-  }
-</style>
-

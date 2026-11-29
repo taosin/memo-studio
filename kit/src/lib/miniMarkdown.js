@@ -16,25 +16,31 @@ function safeLink(url) {
 }
 
 function inline(mdLine) {
-  // 在 escape 之后做简单替换，避免 XSS
-  let s = escapeHtml(mdLine);
-
-  // 链接 [text](url)
-  s = s.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_, text, url) => {
-    const href = safeLink(url);
-    if (!href) return escapeHtml(text);
-    return `<a href="${escapeHtml(href)}" target="_blank" rel="noreferrer noopener">${escapeHtml(text)}</a>`;
-  });
-
-  // 加粗 **text**
-  s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-  // 斜体 *text*（简单版）
-  s = s.replace(/\*([^*]+)\*/g, '<em>$1</em>');
-
-  // 行内代码 `code`
-  s = s.replace(/`([^`]+)`/g, '<code>$1</code>');
-
-  return s;
+  // Parse only source text. Escape at the output boundary, and never run
+  // Markdown replacements over generated HTML attributes or code spans.
+  const source = String(mdLine ?? '');
+  const tokens = /`([^`]+)`|\[([^\]]+)\]\(([^)]+)\)|\*\*([^*]+)\*\*|\*([^*]+)\*/g;
+  let html = '';
+  let offset = 0;
+  for (const match of source.matchAll(tokens)) {
+    html += escapeHtml(source.slice(offset, match.index));
+    const [, code, label, url, bold, italic] = match;
+    if (code !== undefined) {
+      html += `<code>${escapeHtml(code)}</code>`;
+    } else if (label !== undefined) {
+      const href = safeLink(url);
+      const text = inline(label);
+      html += href
+        ? `<a href="${escapeHtml(href)}" target="_blank" rel="noreferrer noopener">${text}</a>`
+        : text;
+    } else if (bold !== undefined) {
+      html += `<strong>${inline(bold)}</strong>`;
+    } else {
+      html += `<em>${inline(italic)}</em>`;
+    }
+    offset = match.index + match[0].length;
+  }
+  return html + escapeHtml(source.slice(offset));
 }
 
 export function renderMiniMarkdown(md) {

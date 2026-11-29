@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="dark">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -7,6 +7,8 @@
       content="Memo Studio - 极简笔记应用，支持 Web 与移动端，标签系统、全文搜索、明暗主题。" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="apple-touch-icon" href="/favicon.svg" />
+    <style>html{background:#111419;color-scheme:dark}html[data-theme="light"]{background:#f5f6f8;color-scheme:light}</style>
+    <script>try { if (localStorage.getItem('memo-theme') === 'light') document.documentElement.dataset.theme = 'light'; } catch {}</script>
     %sveltekit.head%
     <title>Memo Studio</title>
   </head>

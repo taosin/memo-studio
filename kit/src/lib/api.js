@@ -14,22 +14,46 @@ function requireToken() {
   return t;
 }
 
+async function responseError(res, fallback, token) {
+  const payload = await res.json().catch(() => ({}));
+  const error = new Error(payload.error || `${fallback}(${res.status})`);
+  error.status = res.status;
+  if (res.status === 401 && token && getToken() === token) {
+    if (typeof window !== 'undefined') window.dispatchEvent(new Event('memo-auth-expiring'));
+    try { localStorage.removeItem('token'); localStorage.removeItem('user'); } catch {}
+    if (typeof window !== 'undefined' && window.location.pathname !== '/login') {
+      window.location.assign('/login?expired=1');
+    }
+  }
+  return error;
+}
+
 async function jsonFetch(path, options = {}) {
   // always attempt to read token via getToken (works in Node tests where window is undefined but global.localStorage is mocked)
   const token = getToken();
   const res = await fetch(`${API_BASE}${path}`, {
+    ...options,
     headers: {
       "Content-Type": "application/json",
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...(options.headers || {}),
     },
-    ...options,
   });
   if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err.error || `请求失败(${res.status})`);
+    throw await responseError(res, '请求失败', token);
   }
-  return res.json();
+  const body = await res.json();
+  if (options.method && options.method !== 'GET') notifyWorkspaceWrite(path.split('/')[1], token);
+  return body;
+}
+
+function notifyWorkspaceWrite(collection, token) {
+  if (typeof window === 'undefined' || !token || token !== getToken()) return;
+  if (collection === 'memos') {
+    window.dispatchEvent(new Event('memo-workspace-note-updated'));
+  } else if (['tags', 'notebooks', 'resources', 'import'].includes(collection)) {
+    window.dispatchEvent(new CustomEvent('memo-workspace-content-updated', { detail: { collection } }));
+  }
 }
 
 export const api = {
@@ -80,10 +104,19 @@ export const api = {
   async adminDeleteUser(id) {
     return jsonFetch(`/users/${id}`, { method: "DELETE" });
   },
-  async listNotes() {
+  async listNotes({ limit, offset, q, tag } = {}) {
     // 迁移到 memos（需要登录）
     requireToken();
-    return jsonFetch("/memos");
+    const params = new URLSearchParams();
+    if (limit !== undefined) params.set('limit', String(limit));
+    if (offset !== undefined) params.set('offset', String(offset));
+    if (q) params.set('q', q);
+    if (tag) {
+      params.set('tag', tag);
+      params.set('tag_mode', 'exact');
+    }
+    const query = params.toString();
+    return jsonFetch(`/memos${query ? `?${query}` : ''}`);
   },
   async createNote({ content, tags = [] }) {
     requireToken();
@@ -99,17 +132,16 @@ export const api = {
       }),
     });
   },
-  async updateNote(id, { content, tags = [] }) {
+  async getNote(id) {
+    requireToken();
+    return jsonFetch(`/notes/${id}`);
+  },
+  async updateNote(id, { title, content, tags, pinned, resource_ids, notebook_ids }) {
     requireToken();
     return jsonFetch(`/memos/${id}`, {
       method: "PUT",
       body: JSON.stringify({
-        title: "",
-        content,
-        tags,
-        pinned: false,
-        content_type: "markdown",
-        resource_ids: [],
+        title, content, tags, pinned, resource_ids, notebook_ids,
       }),
     });
   },
@@ -159,25 +191,35 @@ export const api = {
     });
     return jsonFetch(`/resources?${qp.toString()}`, { method: "GET" });
   },
+  async getResourceBlob(id) {
+    const token = requireToken();
+    const res = await fetch(`${API_BASE}/resources/${id}/content`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!res.ok) {
+      throw await responseError(res, '下载失败', token);
+    }
+    return res.blob();
+  },
   async deleteResource(id) {
     requireToken();
     return jsonFetch(`/resources/${id}`, { method: "DELETE" });
   },
   async uploadResource(file) {
-    requireToken();
+    const token = requireToken();
     const form = new FormData();
     form.append("file", file);
-    const token = getToken();
     const res = await fetch(`${API_BASE}/resources`, {
       method: "POST",
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      headers: { Authorization: `Bearer ${token}` },
       body: form,
     });
     if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      throw new Error(err.error || `上传失败(${res.status})`);
+      throw await responseError(res, '上传失败', token);
     }
-    return res.json();
+    const resource = await res.json();
+    notifyWorkspaceWrite('resources', token);
+    return resource;
   },
   async randomReview({ limit = 1, tag = "", days = 0 } = {}) {
     requireToken();
@@ -247,8 +289,7 @@ export const api = {
       headers: token ? { Authorization: `Bearer ${token}` } : {},
     });
     if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      throw new Error(err.error || `导出失败(${res.status})`);
+      throw await responseError(res, '导出失败', token);
     }
     if (format === "markdown") {
       const blob = await res.blob();
@@ -260,11 +301,36 @@ export const api = {
     return res.json();
   },
   // 导入
-  async importNotes(notes) {
+  async importNotes(value) {
     requireToken();
+    const notes = Array.isArray(value) ? value : value?.notes;
+    if (!Array.isArray(notes)) throw new Error('请输入笔记数组或包含 notes 数组的导出文件');
+    if (notes.length > 2000) throw new Error('单次导入最多 2000 条笔记');
+    const items = notes.map((note, i) => {
+      const invalid = () => new Error(`第 ${i + 1} 条笔记格式错误，请检查正文、标签和时间字段`);
+      if (!note || typeof note !== 'object' || Array.isArray(note)) throw invalid();
+      const item = {};
+      for (const key of ['title', 'content', 'created_at', 'updated_at', 'content_type']) {
+        if (note[key] !== undefined) {
+          if (typeof note[key] !== 'string') throw invalid();
+          item[key] = note[key];
+        }
+      }
+      if (note.pinned !== undefined) {
+        if (typeof note.pinned !== 'boolean') throw invalid();
+        item.pinned = note.pinned;
+      }
+      if (note.tags != null && !Array.isArray(note.tags)) throw invalid();
+      item.tags = [...new Set((note.tags || []).map((tag) => {
+        const name = typeof tag === 'string' ? tag : tag?.name;
+        if (typeof name !== 'string') throw invalid();
+        return name.trim();
+      }).filter(Boolean))];
+      return item;
+    });
     return jsonFetch("/import", {
       method: "POST",
-      body: JSON.stringify({ notes: notes || [] }),
+      body: JSON.stringify({ notes: items }),
     });
   },
 };
