@@ -1,3 +1,5 @@
+import { createFileImportSession } from './import/fileSession.js';
+
 // An import belongs to an account, not to the currently mounted tool panel.
 export function createImportTasks() {
   const accounts = new Map();
@@ -20,8 +22,13 @@ export function createImportTasks() {
           entry.revision++;
         }
       }
-      const snapshot = () => ({ jsonText: entry.jsonText, loading: entry.loading, result: entry.result, error: entry.error });
+      const snapshot = () => ({ jsonText: entry.jsonText, loading: entry.loading, result: entry.result, error: entry.error, files: entry.files.state });
       const publish = () => entry.listeners.forEach((listener) => listener(snapshot()));
+      entry.files ??= createFileImportSession(publish);
+      const currentAccount = () => {
+        try { return String(JSON.parse(storage.getItem('user') || '{}').id) === String(userId) && !!storage.getItem('token'); }
+        catch { return false; }
+      };
       const persist = () => {
         try {
           if (entry.jsonText.trim()) storage.setItem(key, entry.jsonText);
@@ -42,7 +49,18 @@ export function createImportTasks() {
           persist();
           if (changed) publish();
         },
+        prepareFiles(files, parse) {
+          if (!entry.loading && currentAccount()) return entry.files.prepare(files, parse);
+        },
+        clearFiles() { entry.files.clear(); },
+        selectFileNote(row, checked) { entry.files.select(row, checked); },
+        selectAllFileNotes(checked) { entry.files.selectAll(checked); },
+        selectOnlyFileNotes(rows) { entry.files.selectOnly(rows); },
+        submitFiles(importNotes) {
+          if (!entry.loading) return entry.files.submit(importNotes, currentAccount);
+        },
         submit(importNotes) {
+          if (entry.files.busy()) return;
           if (entry.loading) return entry.pending;
           const submitted = entry.jsonText;
           const revision = entry.revision;

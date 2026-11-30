@@ -53,7 +53,7 @@
       <h2 class="sectionTitle" id="data-heading">数据</h2>
       <ul class="list">
         <li>打开<a href="/?tool=stats">统计</a>可查看笔记、标签、资源、笔记本和置顶数量，以及最近 7 天的新建和更新数量。</li>
-        <li>打开<a href="/?tool=import">导入</a>，粘贴本应用导出的 JSON 或笔记数组，单次最多 2000 条。导入会保留标题、正文、标签、置顶和时间，附件与笔记本分类需要另行整理。重复导入会新建笔记。</li>
+        <li>打开<a href="/?tool=import">导入</a>，可多选苹果备忘录 Markdown、flomo HTML、熊掌记 TextBundle 或备份、普通 Markdown 及其 ZIP 压缩包。核对预览后确认导入。支持上传或粘贴 Memo Studio JSON，附件文件需另行上传。重复导入会新建笔记。</li>
         <li>用<a href="/?tool=export">导出</a>下载 JSON 或 Markdown，默认 500 条，单次最多 2000 条。附件文件需要单独备份。</li>
       </ul>
       <details class="example">

@@ -4,7 +4,9 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { createImportTasks } from '../lib/importTasks.js';
 
-const apiSource = readFileSync(new URL('../lib/api.js', import.meta.url), 'utf8').replace('export const api', 'const api');
+import { normalizeImportNote } from '../lib/import/payload.js';
+
+const apiSource = readFileSync(new URL('../lib/api.js', import.meta.url), 'utf8').replace(/^import .*;$/gm, '').replace('export const api', 'const api');
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 const ok = (value) => ({ ok: true, json: async () => value });
 const expired = () => ({ ok: false, status: 401, json: async () => ({ error: '凭证已失效' }) });
@@ -47,7 +49,7 @@ function page(route, state, request = () => null) {
   let mount;
   let destroy;
   const context = vm.createContext({
-    localStorage: state.storage, window: state.window, Event, URLSearchParams, importTasks: state.importTasks,
+    normalizeImportNote, localStorage: state.storage, window: state.window, Event, URLSearchParams, importTasks: state.importTasks,
     onMount: (fn) => { mount = fn; }, onDestroy: (fn) => { destroy = fn; },
     afterNavigate() {},
     notesStore: { set() {} }, tagsStore: { set() {} },

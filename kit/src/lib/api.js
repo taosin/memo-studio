@@ -1,3 +1,5 @@
+import { normalizeImportNote } from './import/payload.js';
+
 const API_BASE = "/api";
 
 function getToken() {
@@ -306,28 +308,7 @@ export const api = {
     const notes = Array.isArray(value) ? value : value?.notes;
     if (!Array.isArray(notes)) throw new Error('请输入笔记数组或包含 notes 数组的导出文件');
     if (notes.length > 2000) throw new Error('单次导入最多 2000 条笔记');
-    const items = notes.map((note, i) => {
-      const invalid = () => new Error(`第 ${i + 1} 条笔记格式错误，请检查正文、标签和时间字段`);
-      if (!note || typeof note !== 'object' || Array.isArray(note)) throw invalid();
-      const item = {};
-      for (const key of ['title', 'content', 'created_at', 'updated_at', 'content_type']) {
-        if (note[key] !== undefined) {
-          if (typeof note[key] !== 'string') throw invalid();
-          item[key] = note[key];
-        }
-      }
-      if (note.pinned !== undefined) {
-        if (typeof note.pinned !== 'boolean') throw invalid();
-        item.pinned = note.pinned;
-      }
-      if (note.tags != null && !Array.isArray(note.tags)) throw invalid();
-      item.tags = [...new Set((note.tags || []).map((tag) => {
-        const name = typeof tag === 'string' ? tag : tag?.name;
-        if (typeof name !== 'string') throw invalid();
-        return name.trim();
-      }).filter(Boolean))];
-      return item;
-    });
+    const items = notes.map(normalizeImportNote);
     return jsonFetch("/import", {
       method: "POST",
       body: JSON.stringify({ notes: items }),
